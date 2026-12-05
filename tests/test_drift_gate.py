@@ -3,6 +3,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 from python_research.calibration.drift_gate import (
     bhattacharyya_distance,
@@ -10,21 +11,27 @@ from python_research.calibration.drift_gate import (
     compute_optical_metrics,
 )
 
+_SCREW_GOOD_DIR = Path("data/raw/mvtec_ad/screw/test/good")
+_HAS_MVTEC_DATA = _SCREW_GOOD_DIR.exists() and any(_SCREW_GOOD_DIR.glob("*.png"))
+
 
 def _load_screw_baseline_and_image() -> tuple[dict, np.ndarray]:
     baseline_path = Path("artifacts/calibration/drift_baseline_mvtec_ad_screw.json")
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-    img_path = next((Path("data/raw/mvtec_ad/screw/test/good")).glob("*.png"))
+    img_path = next(_SCREW_GOOD_DIR.glob("*.png"))
     img_bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
     return baseline, img_bgr
 
 
+@pytest.mark.skipif(not _HAS_MVTEC_DATA, reason="Requires local MVTec AD dataset")
 def test_clean_screw_frame_passes() -> None:
     baseline, img_bgr = _load_screw_baseline_and_image()
     res = check_frame(img_bgr, baseline)
     assert res["passed"] is True
     assert res["flags"] == []
 
+
+@pytest.mark.skipif(not _HAS_MVTEC_DATA, reason="Requires local MVTec AD dataset")
 def test_blur_and_dark_faults_are_caught() -> None:
     baseline, img_bgr = _load_screw_baseline_and_image()
 
@@ -38,8 +45,14 @@ def test_blur_and_dark_faults_are_caught() -> None:
     assert res_dark["passed"] is False
     assert "ILLUMINATION_DRIFT" in res_dark["flags"]
 
+
 def test_bhattacharyya_distance_properties() -> None:
-    _, img_bgr = _load_screw_baseline_and_image()
+    if _HAS_MVTEC_DATA:
+        _, img_bgr = _load_screw_baseline_and_image()
+    else:
+        rng = np.random.default_rng(42)
+        img_bgr = rng.integers(40, 220, size=(256, 256, 3), dtype=np.uint8)
+
     metrics, hist = compute_optical_metrics(img_bgr)
     assert metrics["laplacian_var"] > 0.0
     assert abs(float(hist.sum()) - 1.0) < 1e-5

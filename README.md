@@ -1,5 +1,6 @@
 # EdgeLogic-AOI
 
+[![CI](https://github.com/kietnguyenx/edgelogic-aoi/actions/workflows/ci.yml/badge.svg)](https://github.com/kietnguyenx/edgelogic-aoi/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C.svg?logo=c%2B%2B)](https://isocpp.org/)
@@ -84,10 +85,12 @@ End-to-end execution including OpenCV preprocessing, Optical Drift Gate, and Con
 
 ```text
 EdgeLogic-AOI/
+├── .github/workflows/   # GitHub Actions CI (syntax check & PyTest calibration suite)
 ├── api/                 # FastAPI REST/WebSocket runtime & Inspection Workbench UI
 ├── cpp_edge_engine/     # C++17 OpenVINO inference engine (Drift Gate, Conformal, Async pool)
 ├── docker/              # Multi-stage OpenVINO Linux Docker build
 ├── python_research/     # Training, NNCF/QAMR quantization, calibration & root-cause explainer
+├── scripts/             # Environment checks, dataset download & calibrated demo video generator
 ├── configs/             # Pipeline configuration files
 └── tests/               # PyTest verification suite
 ```
@@ -108,6 +111,13 @@ uvicorn api.main:app --host 127.0.0.1 --port 8088 --reload
 ```
 
 Open `http://127.0.0.1:8088` to inspect Conveyor streams, static images, video files, or live camera feeds.
+
+To generate calibrated MVTec conveyor `.mp4` clips for testing the live binary WebSocket `Video` tab:
+
+```bash
+python scripts/generate_demo_video.py --categories screw metal_nut
+# Outputs to data/synthetic/mvtec_ad_<category>_conveyor_demo.mp4
+```
 
 ### 2. C++17 Edge Engine (Docker)
 
