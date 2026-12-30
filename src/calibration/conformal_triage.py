@@ -1,7 +1,6 @@
 """Split-Conformal 3-Way Triage with Finite-Sample Risk Control.
 
-Reused mathematical core from EdgeLogic-AOI (archive/aoi-v1), generalized for
-NeuroGate Control Plane stations:
+Calibrates 3-way risk-controlled decision thresholds for NeuroGate Control Plane stations:
   - Station 1 (Dual-Surface Guardrail): ALLOW / UNCERTAIN_ESCALATE / BLOCK
   - Station 4 (Cost-Aware ML Router):   LOCAL_ALLOW / UNCERTAIN_ESCALATE / CLOUD_ROUTE
 

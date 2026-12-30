@@ -8,8 +8,6 @@
 
 **NeuroGate** is a self-hosted, OpenAI/Anthropic-compatible **AI Gateway & MCP Context Optimizer** combining cost-aware ML routing, deterministic & ML token compression, dual-surface prompt guardrails with split-conformal risk control, and speculative local inference.
 
-> **Previous Generation Archive:** The completed industrial vision project (*EdgeLogic-AOI v1.0*) is preserved intact on branch [`archive/aoi-v1`](../../tree/archive/aoi-v1) and tag [`v1.0-component-aoi`](../../releases/tag/v1.0-component-aoi). NeuroGate carries forward its **Split-Conformal 3-Way Triage** core, **CPU INT8 quantization discipline**, **Control Plane Dashboard UI**, and **CI/Docker engineering standards**.
-
 ---
 
 ## Architecture (6-Station Control Plane + Local SpecServe)
