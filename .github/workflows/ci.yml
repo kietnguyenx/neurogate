@@ -1,4 +1,4 @@
-name: EdgeLogic-AOI CI
+name: NeuroGate CI
 
 on:
   push:
@@ -22,12 +22,12 @@ jobs:
       - name: Install runtime & test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy opencv-python-headless openvino fastapi httpx pytest
+          pip install fastapi httpx numpy scikit-learn pydantic pytest
 
       - name: Verify Python syntax across codebase
         run: |
-          python -m compileall -q api python_research scripts tests
+          python -m compileall -q src scripts tests
 
-      - name: Run PyTest quality & calibration suite
+      - name: Run PyTest suite
         run: |
           pytest -v

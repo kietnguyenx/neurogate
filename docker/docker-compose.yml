@@ -1,26 +1,14 @@
 services:
-  workbench:
+  neurogate-gateway:
     build:
       context: ..
-      dockerfile: docker/Dockerfile.workbench
-    image: edgelogic-aoi-workbench:latest
+      dockerfile: docker/Dockerfile.gateway
+    image: neurogate-gateway:latest
     ports:
-      - "8088:8088"
+      - "8000:8000"
     environment:
-      - OPENVINO_DEVICE=CPU
-      - PLC_MODE=simulation
+      - NEUROGATE_HOST=0.0.0.0
+      - NEUROGATE_PORT=8000
     volumes:
       - ../artifacts:/app/artifacts:ro
-      - ../data:/app/data:ro
     restart: unless-stopped
-
-  edge-engine:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.edge
-    image: edgelogic-aoi-edge:latest
-    profiles: ["benchmark"]
-    volumes:
-      - ../artifacts:/app/artifacts:ro
-      - ../data:/app/data:ro
-    command: ["--mode", "latency", "--limit", "60"]
