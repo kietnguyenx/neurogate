@@ -4,46 +4,32 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
-  <script src="/static/app.js?v=2" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+  <script src="/static/app.js?v=3" defer></script>
 </head>
 <body>
-  <a href="#main-content" class="skip-link visually-hidden">Skip to control plane</a>
+  <a href="#main-content" class="visually-hidden">Skip to content</a>
 
   <div class="workbench">
+    <!-- TOP BAR -->
     <header class="topbar">
       <div class="topbar-left">
-        <div class="brand-group">
-          <svg class="brand-mark" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" />
-            <path d="M4.5 11V5l7 6V5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter" />
-          </svg>
-          <h1 class="brand">NeuroGate</h1>
-          <span class="brand-tag mono">CONTROL PLANE</span>
-        </div>
+        <h1 class="brand">NeuroGate</h1>
         <span class="v-divider" aria-hidden="true"></span>
         <div class="nav-tabs" role="tablist" aria-label="Control Plane Views">
-          <button type="button" role="tab" id="tab-overview" data-tab="overview" class="tab-btn" aria-selected="true" tabindex="0">Control Plane</button>
-          <button type="button" role="tab" id="tab-playground" data-tab="playground" class="tab-btn" aria-selected="false" tabindex="-1">Live Playground</button>
+          <button type="button" role="tab" id="tab-overview" data-tab="overview" class="tab-btn" aria-selected="true" tabindex="0">Overview</button>
+          <button type="button" role="tab" id="tab-playground" data-tab="playground" class="tab-btn" aria-selected="false" tabindex="-1">Playground</button>
           <button type="button" role="tab" id="tab-benchmarks" data-tab="benchmarks" class="tab-btn" aria-selected="false" tabindex="-1">Benchmarks</button>
-          <button type="button" role="tab" id="tab-audit" data-tab="audit" class="tab-btn" aria-selected="false" tabindex="-1">Audit Log</button>
+          <button type="button" role="tab" id="tab-audit" data-tab="audit" class="tab-btn" aria-selected="false" tabindex="-1">Audit Log (<span id="tabAuditCount" class="mono">0</span>)</button>
         </div>
       </div>
 
       <div class="topbar-right">
-        <span id="profileBadge" class="status-pill mono" title="Deployment Profile">
-          <span class="pill-prefix">PROFILE</span>
-          <span id="profileBadgeText">CPU-Only</span>
+        <span id="statusPill" class="status-pill mono" data-state="idle">
+          <span id="statusDot" class="dot" aria-hidden="true"></span>
+          <span id="statusText">Connecting...</span>
         </span>
-        <span id="wsPill" class="status-pill mono" data-state="idle">
-          <span class="dot" aria-hidden="true"></span>
-          <span id="wsStatusText">WS Idle</span>
-        </span>
-        <span id="healthPill" class="status-pill mono" data-state="idle">
-          <span id="healthDot" class="dot" aria-hidden="true"></span>
-          <span id="healthText">Connecting...</span>
-        </span>
-        <button type="button" id="btnGlobalRefresh" class="btn btn-compact" aria-label="Refresh telemetry data">Refresh</button>
+        <button type="button" id="btnRefresh" class="btn btn-compact">Refresh</button>
       </div>
     </header>
 
@@ -51,111 +37,72 @@
     <div id="toastBanner" class="toast-banner hidden" role="status" aria-live="polite"></div>
 
     <main id="main-content" class="tab-panels" tabindex="-1">
-      <!-- ================================================================
-           TAB 1: CONTROL PLANE OVERVIEW
-           ================================================================ -->
+      <!-- TAB 1: OVERVIEW -->
       <section id="view-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview">
         <div class="scroll-view">
-          <!-- Top KPI Strip -->
-          <section class="kpi-strip" aria-label="Control Plane Key Performance Indicators">
+          <!-- 4 Balanced KPIs -->
+          <section class="kpi-strip" aria-label="Gateway KPIs">
             <article class="kpi-card">
-              <div class="kpi-label">Total Requests</div>
-              <div id="kpiTotalRequests" class="kpi-value mono">0</div>
-              <div id="kpiRequestsSub" class="kpi-sub mono">Cache Hit: 0.0%</div>
+              <div class="kpi-label">Requests</div>
+              <div id="kpiRequests" class="kpi-value mono">0</div>
+              <div id="kpiRequestsSub" class="kpi-sub mono">Cache hit 0.0% · Blocked 0</div>
             </article>
 
             <article class="kpi-card">
-              <div class="kpi-label">Total Cost Saved</div>
+              <div class="kpi-label">Cost Saved</div>
               <div class="kpi-value-row">
-                <span id="kpiCostSavedUsd" class="kpi-value mono text-primary">$0.0000</span>
+                <span id="kpiCostSaved" class="kpi-value mono text-primary">$0.0000</span>
                 <span id="kpiCostSavedPct" class="kpi-delta mono">0.0%</span>
               </div>
-              <div id="kpiCostSub" class="kpi-sub mono">vs Frontier Baseline</div>
+              <div id="kpiBudgetSub" class="kpi-sub mono">Budget $0.00 / $10.00</div>
             </article>
 
             <article class="kpi-card">
-              <div class="kpi-label">Avg Token Compression</div>
+              <div class="kpi-label">Tokens Trimmed</div>
               <div id="kpiCompressionPct" class="kpi-value mono">0.0%</div>
-              <div id="kpiTokensSavedSub" class="kpi-sub mono">0 tokens trimmed</div>
-            </article>
-
-            <article class="kpi-card">
-              <div class="kpi-label">KV Prefix Cache Alignment</div>
-              <div id="kpiPrefixAlignPct" class="kpi-value mono">0.0%</div>
-              <div id="kpiPrefixSub" class="kpi-sub mono">Static prefix preserved</div>
+              <div id="kpiPrefixSub" class="kpi-sub mono">0 toks · Prefix hit 0.0%</div>
             </article>
 
             <article class="kpi-card">
               <div class="kpi-head">
                 <span class="kpi-label">Control Plane P95</span>
-                <span id="kpiSlaPill" class="sla-pill mono" data-state="pass">&lt;30ms SLA</span>
+                <span id="kpiSlaPill" class="sla-pill mono" data-state="pass">&lt;30ms</span>
               </div>
               <div id="kpiP95Latency" class="kpi-value mono">0.0 ms</div>
-              <div id="kpiP50Sub" class="kpi-sub mono">P50: 0.0 ms</div>
-            </article>
-
-            <article class="kpi-card">
-              <div class="kpi-label">Blocked Threats</div>
-              <div id="kpiBlockedThreats" class="kpi-value mono">0</div>
-              <div id="kpiThreatsSub" class="kpi-sub mono">Shadow Drift: 0</div>
-            </article>
-
-            <article class="kpi-card">
-              <div class="kpi-label">Active Profile</div>
-              <div id="kpiActiveProfile" class="kpi-value mono">CPU-Only</div>
-              <div id="kpiBudgetSub" class="kpi-sub mono">Daily Budget: $0.00 / $10.00</div>
+              <div id="kpiP50Sub" class="kpi-sub mono">P50 0.0 ms · Local 0.0%</div>
             </article>
           </section>
 
-          <!-- 6-Station Pipeline Architecture Status Strip -->
-          <section class="panel-box" aria-labelledby="stationsHeading">
-            <div class="panel-box-head">
-              <h2 id="stationsHeading" class="panel-box-title">6-Station Pipeline Architecture Status</h2>
-              <span id="pipelineSlaSummary" class="mono muted-label">Target Control Plane Overhead: p95 &lt; 30.0 ms (CPU)</span>
-            </div>
-            <div id="stationsStrip" class="stations-grid" role="list" aria-label="Gateway Pipeline Stations">
-              <div class="empty-inline">Loading station status...</div>
-            </div>
+          <!-- Compact 1-Line Pipeline Strip -->
+          <section class="pipeline-strip" aria-label="6-Station Pipeline Status">
+            <span class="pipeline-label muted-label">Pipeline</span>
+            <div id="stationsStrip" class="station-pills mono" role="list"></div>
           </section>
 
-          <!-- Lower Grid: Interactive Controls + Thompson Sampling Bandit & Circuit Breaker -->
-          <div class="overview-lower-grid">
-            <!-- Interactive Controls Card -->
-            <section class="panel-box" aria-labelledby="controlsHeading">
-              <div class="panel-box-head">
-                <h2 id="controlsHeading" class="panel-box-title">Live Control Plane Policy</h2>
+          <!-- Lower 2-Column Split: Policy Controls + Bandit Providers -->
+          <div class="overview-grid">
+            <section class="panel-box" aria-labelledby="policyHeading">
+              <div class="panel-head">
+                <h2 id="policyHeading" class="panel-title">Routing &amp; Compression Policy</h2>
                 <span id="configSaveState" class="mono muted-label">Synced</span>
               </div>
 
-              <form id="controlPlaneForm" class="controls-stack" novalidate>
-                <!-- Cost <-> Quality Routing Slider -->
+              <div class="controls-stack">
                 <div class="control-block">
-                  <div class="control-label-row">
-                    <label for="cfgCostQualitySlider" class="control-label">Cost &lt;-&gt; Quality Routing Bias</label>
+                  <div class="control-row">
+                    <label for="cfgCostQualitySlider" class="control-label">Cost &lt;-&gt; Quality Bias</label>
                     <output id="cfgCostQualityValue" for="cfgCostQualitySlider" class="mono value-badge">0.50</output>
                   </div>
-                  <p id="cfgCostQualityHint" class="control-hint">Shifts the split-conformal routing band between aggressive cost reduction (0.00) and frontier quality preference (1.00).</p>
-                  <input
-                    type="range"
-                    id="cfgCostQualitySlider"
-                    class="ng-range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value="0.50"
-                    aria-describedby="cfgCostQualityHint"
-                  />
+                  <input type="range" id="cfgCostQualitySlider" class="ng-range" min="0" max="1" step="0.05" value="0.50" />
                   <div class="range-scale mono" aria-hidden="true">
-                    <span>0.00 Cost-First</span>
+                    <span>0.00 Cost</span>
                     <span>0.50 Balanced</span>
-                    <span>1.00 Quality-First</span>
+                    <span>1.00 Quality</span>
                   </div>
                 </div>
 
-                <!-- Output Policy Segmented Control -->
-                <fieldset class="control-block control-fieldset">
-                  <legend class="control-label">Adaptive Output Policy (Ponytail)</legend>
-                  <p class="control-hint">Controls output token conciseness directives without breaking JSON schema or code safety.</p>
+                <fieldset class="control-block">
+                  <legend class="control-label">Output Policy (Ponytail)</legend>
                   <div id="cfgOutputPolicyGroup" class="segmented segmented-full" role="radiogroup" aria-label="Output Policy">
                     <button type="button" role="radio" class="mode-btn" data-policy="off" aria-checked="false">off</button>
                     <button type="button" role="radio" class="mode-btn" data-policy="lite" aria-checked="false">lite</button>
@@ -164,65 +111,39 @@
                   </div>
                 </fieldset>
 
-                <!-- Toggles Row -->
-                <div class="toggles-grid">
-                  <div class="toggle-card">
-                    <div class="toggle-copy">
-                      <label for="cfgPiiToggle" class="control-label">PII Redaction Vault</label>
-                      <span id="cfgPiiHint" class="control-hint">Mask emails, phones, VN CCCD, and API keys before upstream dispatch; re-hydrate on return.</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      id="cfgPiiToggle"
-                      class="ng-switch"
-                      switch
-                      checked
-                      aria-describedby="cfgPiiHint"
-                    />
-                  </div>
-
-                  <div class="toggle-card">
-                    <div class="toggle-copy">
-                      <label for="cfgShadowToggle" class="control-label">Async Shadow Eval</label>
-                      <span id="cfgShadowHint" class="control-hint">Clone 5% of completed traffic asynchronously to detect JSON/semantic drift.</span>
-                    </div>
-                    <input
-                      type="checkbox"
-                      id="cfgShadowToggle"
-                      class="ng-switch"
-                      switch
-                      checked
-                      aria-describedby="cfgShadowHint"
-                    />
-                  </div>
+                <div class="toggles-row">
+                  <label class="toggle-chip" for="cfgPiiToggle">
+                    <input type="checkbox" id="cfgPiiToggle" checked />
+                    <span>PII Redaction</span>
+                  </label>
+                  <label class="toggle-chip" for="cfgShadowToggle">
+                    <input type="checkbox" id="cfgShadowToggle" checked />
+                    <span>Shadow Eval (5%)</span>
+                  </label>
                 </div>
-              </form>
+              </div>
             </section>
 
-            <!-- Thompson Sampling Bandit & Circuit Breaker Table -->
-            <section class="panel-box panel-stretch" aria-labelledby="banditHeading">
-              <div class="panel-box-head">
-                <h2 id="banditHeading" class="panel-box-title">Thompson Sampling Bandit &amp; Circuit Breaker</h2>
-                <span id="banditSummary" class="mono muted-label">0 arms monitored</span>
+            <section class="panel-box" aria-labelledby="banditHeading">
+              <div class="panel-head">
+                <h2 id="banditHeading" class="panel-title">Provider Health (Bandit &amp; Circuit Breaker)</h2>
+                <span id="banditSummary" class="mono muted-label">0 providers</span>
               </div>
 
               <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="banditHeading">
                 <table class="data-table bandit-table">
-                  <caption class="visually-hidden">Provider arms with circuit breaker state, success rate, EWMA latency, and Thompson Sampling arm weight</caption>
+                  <caption class="visually-hidden">Provider arms, circuit breaker states, success rates, EWMA latencies, and routing weights</caption>
                   <thead>
                     <tr>
                       <th scope="col">Provider</th>
                       <th scope="col">Tier</th>
-                      <th scope="col">Circuit State</th>
-                      <th scope="col" class="text-right">Success Rate</th>
-                      <th scope="col" class="text-right">EWMA Latency</th>
-                      <th scope="col" class="text-right">Arm Weight</th>
+                      <th scope="col">Circuit</th>
+                      <th scope="col" class="text-right">Success</th>
+                      <th scope="col" class="text-right">Latency / Weight</th>
                     </tr>
                   </thead>
                   <tbody id="banditTableBody">
-                    <tr>
-                      <td colspan="6" class="empty-cell">Waiting for provider telemetry from /api/metrics...</td>
-                    </tr>
+                    <tr><td colspan="5" class="empty-cell">Loading provider metrics...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -231,443 +152,264 @@
         </div>
       </section>
 
-      <!-- ================================================================
-           TAB 2: LIVE PLAYGROUND
-           ================================================================ -->
+      <!-- TAB 2: PLAYGROUND (Clean 2-Column EdgeLogic Split) -->
       <section id="view-playground" class="tab-panel" role="tabpanel" aria-labelledby="tab-playground" hidden="until-found">
-        <div class="playground-layout">
-          <!-- Left Pane: Prompt Composer & Gateway Execution -->
-          <div class="playground-col playground-left">
+        <div class="split-body">
+          <!-- Left: Composer & Response -->
+          <div class="split-col split-left">
             <div class="pane-header">
               <h2 class="pane-title">Request Composer</h2>
               <div class="meta-strip mono">
-                <span id="pgCharCount">0 chars</span>
                 <span id="pgEstTokens">~0 tok</span>
               </div>
             </div>
 
             <div class="pane-scroll">
-              <!-- Quick Presets -->
-              <div class="preset-block">
-                <div class="field-caption">Quick Presets</div>
-                <div class="preset-bar" role="group" aria-label="Playground Prompt Presets">
-                  <button type="button" class="btn btn-preset" data-preset="querylens_sql">QueryLens SQL</button>
-                  <button type="button" class="btn btn-preset" data-preset="securedoc_legal">SecureDoc Legal RAG</button>
-                  <button type="button" class="btn btn-preset" data-preset="indirect_injection">Indirect Injection Attack</button>
-                  <button type="button" class="btn btn-preset" data-preset="pii_redaction">PII Redaction Demo</button>
-                  <button type="button" class="btn btn-preset" data-preset="long_json_tool">Long JSON Tool Output</button>
-                </div>
+              <div class="preset-bar" role="group" aria-label="Prompt Presets">
+                <button type="button" class="btn btn-preset" data-preset="querylens_sql">SQL Query</button>
+                <button type="button" class="btn btn-preset" data-preset="securedoc_legal">Legal RAG</button>
+                <button type="button" class="btn btn-preset" data-preset="indirect_injection">Indirect Injection</button>
+                <button type="button" class="btn btn-preset" data-preset="pii_json">PII &amp; JSON</button>
               </div>
 
-              <!-- User Prompt -->
               <div class="field-group">
-                <label for="pgUserPrompt" class="field-label">User Prompt</label>
-                <textarea
-                  id="pgUserPrompt"
-                  class="code-textarea"
-                  rows="6"
-                  placeholder="Enter a prompt to test Dual-Surface Guardrail, CacheAligner, SmartCrusher, and Conformal ML Routing..."
-                ></textarea>
+                <label for="pgUserPrompt" class="muted-label">User Prompt</label>
+                <textarea id="pgUserPrompt" class="code-textarea" rows="5" placeholder="Enter prompt or click a preset above..."></textarea>
               </div>
 
-              <!-- Collapsible External RAG / Tool Context -->
               <details id="pgContextDetails" class="disclosure-box">
                 <summary class="disclosure-summary">
                   <span>External RAG / Tool Context</span>
                   <span id="pgContextBadge" class="mono muted-label">Empty</span>
                 </summary>
                 <div class="disclosure-body">
-                  <label for="pgContextInput" class="field-label">Retrieved Document / Tool Payload (JSON or Text)</label>
-                  <p id="pgContextHint" class="control-hint">Scanned by Station 1 Indirect Guardrail and compacted by Station 3 SmartCrusher when JSON arrays are detected.</p>
-                  <textarea
-                    id="pgContextInput"
-                    class="code-textarea mono"
-                    rows="7"
-                    aria-describedby="pgContextHint"
-                    placeholder='Paste retrieved RAG chunks, PDF snippets, or JSON tool output (e.g. [{"id":1,"metric":"revenue",...}])...'
-                  ></textarea>
+                  <textarea id="pgContextInput" class="code-textarea mono" rows="5" placeholder="Optional retrieved chunks or JSON tool output..."></textarea>
                 </div>
               </details>
 
-              <!-- Run Options + Action Buttons -->
-              <div class="pg-options-row">
-                <div class="pg-option-item">
-                  <label for="pgModelSelect" class="muted-label">Model</label>
-                  <select id="pgModelSelect" class="select-input mono">
-                    <option value="neurogate-auto">neurogate-auto</option>
-                    <option value="mock/demo">mock/demo</option>
-                  </select>
-                </div>
+              <div class="action-bar">
+                <button type="button" id="btnAnalyze" class="btn btn-accent">Analyze</button>
+                <button type="button" id="btnSend" class="btn btn-primary">Send via Gateway</button>
                 <label class="check-wrap" for="pgStreamCheck">
                   <input type="checkbox" id="pgStreamCheck" checked />
-                  <span>SSE Stream</span>
+                  <span>SSE</span>
                 </label>
+                <button type="button" id="btnClear" class="btn btn-ghost push-right">Clear</button>
               </div>
 
-              <div class="action-bar">
-                <button type="button" id="btnAnalyzePipeline" class="btn btn-accent">Analyze Pipeline</button>
-                <button type="button" id="btnExecuteGateway" class="btn btn-primary">Execute via Gateway</button>
-                <button type="button" id="btnClearPlayground" class="btn btn-ghost">Clear</button>
-              </div>
-
-              <!-- Gateway Execution Response Box -->
-              <section class="panel-box response-box" aria-labelledby="execOutputHeading">
-                <div class="panel-box-head">
-                  <h3 id="execOutputHeading" class="panel-box-title">Gateway Execution Output (/v1/chat/completions)</h3>
+              <div class="response-block">
+                <div class="response-head">
+                  <span class="pane-title">Gateway Output</span>
                   <span id="execStatusPill" class="status-pill mono" data-state="idle">IDLE</span>
                 </div>
-
-                <div id="execHeadersStrip" class="headers-grid mono hidden" aria-label="NeuroGate Response Headers"></div>
+                <div id="execHeadersStrip" class="chip-strip mono hidden"></div>
                 <div id="execErrorAlert" class="inline-alert hidden" role="alert"></div>
-                <pre id="execResponseOutput" class="response-pre mono">Select a preset or enter a prompt, then click "Analyze Pipeline" (dry-run) or "Execute via Gateway" (live proxy call).</pre>
-              </section>
+                <pre id="execResponseOutput" class="response-pre mono">Click Analyze (dry-run) or Send via Gateway to test live.</pre>
+              </div>
             </div>
           </div>
 
-          <!-- Right Pane: Real-Time Control Plane Inspector -->
-          <div class="playground-col playground-right">
-            <div class="pane-header">
-              <h2 class="pane-title">Control Plane Inspector</h2>
-              <span id="inspectorMeta" class="mono muted-label">No analysis run yet</span>
+          <!-- Right: Flat 3-Section Control Plane Inspector -->
+          <aside class="split-col inspector-col" aria-label="Control Plane Inspector">
+            <!-- Section 1: Guardrail -->
+            <div class="inspector-section">
+              <div class="section-head">
+                <span class="pane-title">1. Dual-Surface Guardrail</span>
+                <span id="grDecisionPill" class="decision-pill mono" data-decision="IDLE">STANDBY</span>
+              </div>
+              <div class="metric-row-3 mono">
+                <div class="metric-kv"><span class="muted-label">Direct</span><span id="grDirectScore">0.000</span></div>
+                <div class="metric-kv"><span class="muted-label">Indirect</span><span id="grIndirectScore">0.000</span></div>
+                <div class="metric-kv"><span class="muted-label">OOD</span><span id="grOodScore">0.000</span></div>
+              </div>
+              <div id="grBadgesRow" class="chip-strip mono hidden"></div>
             </div>
 
-            <div class="pane-scroll inspector-stack">
-              <!-- Card 1: Dual-Surface Guardrail -->
-              <section class="panel-box" aria-labelledby="guardrailCardTitle">
-                <div class="panel-box-head">
-                  <h3 id="guardrailCardTitle" class="panel-box-title">Station 1 — Dual-Surface Guardrail &amp; PII Vault</h3>
-                  <span id="grDecisionPill" class="decision-pill mono" data-decision="IDLE">STANDBY</span>
+            <!-- Section 2: ML Router & Conformal Gauge -->
+            <div class="inspector-section">
+              <div class="section-head">
+                <span class="pane-title">2. Cost-Aware ML Router</span>
+                <span id="rtActionPill" class="decision-pill mono" data-decision="IDLE">STANDBY</span>
+              </div>
+              <div class="score-row">
+                <div>
+                  <span class="muted-label">Difficulty</span>
+                  <span id="rtDifficultyScore" class="score-big mono">0.000</span>
                 </div>
-
-                <div class="score-bars-grid">
-                  <div class="score-meter">
-                    <div class="score-meter-head">
-                      <span class="muted-label">Direct Score</span>
-                      <span id="grDirectScore" class="mono fw-600">0.000</span>
-                    </div>
-                    <div class="meter-track" aria-hidden="true"><div id="grDirectBar" class="meter-fill"></div></div>
-                  </div>
-                  <div class="score-meter">
-                    <div class="score-meter-head">
-                      <span class="muted-label">Indirect Score</span>
-                      <span id="grIndirectScore" class="mono fw-600">0.000</span>
-                    </div>
-                    <div class="meter-track" aria-hidden="true"><div id="grIndirectBar" class="meter-fill"></div></div>
-                  </div>
-                  <div class="score-meter">
-                    <div class="score-meter-head">
-                      <span class="muted-label">OOD Score</span>
-                      <span id="grOodScore" class="mono fw-600">0.000</span>
-                    </div>
-                    <div class="meter-track" aria-hidden="true"><div id="grOodBar" class="meter-fill"></div></div>
-                  </div>
+                <span id="rtProviderModel" class="mono muted-label">—</span>
+              </div>
+              <div>
+                <div class="gauge-track" role="img" aria-label="Conformal 3-way routing gauge">
+                  <div id="gaugeZoneLocal" class="gauge-zone gauge-local"></div>
+                  <div id="gaugeZoneEscalate" class="gauge-zone gauge-escalate"></div>
+                  <div id="gaugeZoneCloud" class="gauge-zone gauge-cloud"></div>
+                  <div id="rtGaugeNeedle" class="gauge-needle"></div>
                 </div>
-
-                <div class="badge-shelf">
-                  <div class="badge-row">
-                    <span class="badge-row-label">PII Redacted:</span>
-                    <div id="grPiiBadges" class="badge-list"><span class="muted-label mono">None</span></div>
-                  </div>
-                  <div class="badge-row">
-                    <span class="badge-row-label">Risk Flags:</span>
-                    <div id="grFlagBadges" class="badge-list"><span class="muted-label mono">None</span></div>
-                  </div>
+                <div class="gauge-labels mono">
+                  <span>Local / Cheap</span>
+                  <span>Escalate</span>
+                  <span>Frontier</span>
                 </div>
-              </section>
-
-              <!-- Card 2: Cost-Aware ML Router -->
-              <section class="panel-box" aria-labelledby="routerCardTitle">
-                <div class="panel-box-head">
-                  <h3 id="routerCardTitle" class="panel-box-title">Station 4 — Cost-Aware ML Router &amp; Conformal Triage</h3>
-                  <span id="rtActionPill" class="decision-pill mono" data-decision="IDLE">STANDBY</span>
-                </div>
-
-                <div class="score-row">
-                  <div>
-                    <span class="muted-label">Difficulty Score</span>
-                    <span id="rtDifficultyScore" class="score-big mono">0.000</span>
-                  </div>
-                  <span id="rtTierLabel" class="mono muted-label">Tier: —</span>
-                </div>
-
-                <div class="conformal-gauge-wrap">
-                  <div class="gauge-track" role="img" aria-label="3-zone Conformal Routing Gauge: Local, Escalate, Cloud">
-                    <div id="gaugeZoneLocal" class="gauge-zone gauge-local"></div>
-                    <div id="gaugeZoneEscalate" class="gauge-zone gauge-escalate"></div>
-                    <div id="gaugeZoneCloud" class="gauge-zone gauge-cloud"></div>
-                    <div id="rtGaugeNeedle" class="gauge-needle"></div>
-                  </div>
-                  <div class="gauge-labels mono">
-                    <span>LOCAL (0.00)</span>
-                    <span>ESCALATE</span>
-                    <span>CLOUD (1.00)</span>
-                  </div>
-                </div>
-
-                <div class="kv-grid mono">
-                  <div class="kv-item">
-                    <span class="kv-key">Selected Provider</span>
-                    <span id="rtProvider" class="kv-val">—</span>
-                  </div>
-                  <div class="kv-item">
-                    <span class="kv-key">Selected Model</span>
-                    <span id="rtModel" class="kv-val">—</span>
-                  </div>
-                  <div class="kv-item">
-                    <span class="kv-key">Est. Cost vs Baseline</span>
-                    <span id="rtCostCompare" class="kv-val">—</span>
-                  </div>
-                  <div class="kv-item">
-                    <span class="kv-key">Decision Reason</span>
-                    <span id="rtReason" class="kv-val kv-wrap">—</span>
-                  </div>
-                </div>
-              </section>
-
-              <!-- Card 3: Token Optimizer Diff -->
-              <section class="panel-box" aria-labelledby="optCardTitle">
-                <div class="panel-box-head">
-                  <h3 id="optCardTitle" class="panel-box-title">Stations 2 &amp; 3 — Token Optimizer &amp; Prefix Alignment</h3>
-                  <div class="segmented" role="group" aria-label="Optimizer Output View Mode">
-                    <button type="button" id="btnOptViewDiff" class="mode-btn active" aria-pressed="true">Prompt Diff</button>
-                    <button type="button" id="btnOptViewJson" class="mode-btn" aria-pressed="false">Raw JSON</button>
-                  </div>
-                </div>
-
-                <div class="opt-stats-grid mono">
-                  <div class="stat-chip">
-                    <span class="stat-chip-label">Original</span>
-                    <span id="optOrigTokens" class="stat-chip-val">0 tok</span>
-                  </div>
-                  <div class="stat-chip">
-                    <span class="stat-chip-label">Optimized</span>
-                    <span id="optNewTokens" class="stat-chip-val">0 tok</span>
-                  </div>
-                  <div class="stat-chip">
-                    <span class="stat-chip-label">Compression</span>
-                    <span id="optCompPct" class="stat-chip-val text-primary">0.0%</span>
-                  </div>
-                  <div class="stat-chip">
-                    <span class="stat-chip-label">KV Prefix Hash</span>
-                    <span id="optPrefixHash" class="stat-chip-val">—</span>
-                  </div>
-                  <div class="stat-chip">
-                    <span class="stat-chip-label">Protected Tokens</span>
-                    <span id="optProtectedStatus" class="stat-chip-val">—</span>
-                  </div>
-                </div>
-
-                <div id="optDiffContainer" class="diff-grid">
-                  <div class="diff-pane">
-                    <div class="diff-pane-head">Original Payload</div>
-                    <pre id="optOriginalPreview" class="diff-pre mono">Run Analyze Pipeline to inspect before/after token optimization.</pre>
-                  </div>
-                  <div class="diff-pane">
-                    <div class="diff-pane-head">Optimized Payload</div>
-                    <pre id="optOptimizedPreview" class="diff-pre mono">—</pre>
-                  </div>
-                </div>
-
-                <pre id="optRawJsonPreview" class="diag-json mono hidden">{}</pre>
-              </section>
-
-              <!-- Card 4: Per-Station Latency Breakdown -->
-              <section class="panel-box" aria-labelledby="latencyCardTitle">
-                <div class="panel-box-head">
-                  <h3 id="latencyCardTitle" class="panel-box-title">Per-Station Latency Breakdown</h3>
-                  <span id="pgTotalLatencyPill" class="sla-pill mono" data-state="idle">0.00 ms / 30 ms SLA</span>
-                </div>
-                <div id="pgLatencyBars" class="latency-bars">
-                  <div class="empty-inline">Run Analyze Pipeline to inspect microsecond station traces.</div>
-                </div>
-              </section>
+              </div>
+              <div class="metric-row-2 mono">
+                <div class="metric-kv"><span class="muted-label">Cost vs Baseline</span><span id="rtCostCompare">—</span></div>
+                <div class="metric-kv"><span class="muted-label">Control SLA</span><span id="pgTotalLatency">—</span></div>
+              </div>
             </div>
-          </div>
+
+            <!-- Section 3: Token Optimization & Diff -->
+            <div class="inspector-section grow">
+              <div class="section-head">
+                <span class="pane-title">3. Token Optimizer &amp; Trace</span>
+                <div class="segmented" role="group" aria-label="View Mode">
+                  <button type="button" id="btnViewDiff" class="mode-btn active" aria-pressed="true">Diff</button>
+                  <button type="button" id="btnViewJson" class="mode-btn" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+
+              <div class="metric-row-3 mono">
+                <div class="metric-kv"><span class="muted-label">Tokens</span><span id="optTokensPair">0 -&gt; 0</span></div>
+                <div class="metric-kv"><span class="muted-label">Saved</span><span id="optCompPct" class="text-primary">0.0%</span></div>
+                <div class="metric-kv"><span class="muted-label">Prefix</span><span id="optPrefixHash">—</span></div>
+              </div>
+
+              <div id="pgTraceChips" class="chip-strip mono"></div>
+
+              <div id="optDiffContainer" class="diff-grid">
+                <div class="diff-pane">
+                  <div class="diff-head">Original</div>
+                  <pre id="optOriginalPreview" class="diff-pre mono">—</pre>
+                </div>
+                <div class="diff-pane">
+                  <div class="diff-head">Optimized</div>
+                  <pre id="optOptimizedPreview" class="diff-pre mono">—</pre>
+                </div>
+              </div>
+
+              <pre id="optRawJsonPreview" class="diag-json mono hidden">{}</pre>
+            </div>
+          </aside>
         </div>
       </section>
 
-      <!-- ================================================================
-           TAB 3: BENCHMARKS
-           ================================================================ -->
+      <!-- TAB 3: BENCHMARKS -->
       <section id="view-benchmarks" class="tab-panel" role="tabpanel" aria-labelledby="tab-benchmarks" hidden="until-found">
         <div class="scroll-view">
-          <!-- Spike A: Token Optimization -->
           <section class="panel-box" aria-labelledby="spikeAHeading">
-            <div class="panel-box-head">
-              <h2 id="spikeAHeading" class="panel-box-title">Spike A — Deterministic Token Optimization (QueryLens &amp; SecureDoc-AI)</h2>
-              <span id="spikeAStatus" class="mono muted-label">Loading /api/benchmarks...</span>
+            <div class="panel-head">
+              <h2 id="spikeAHeading" class="panel-title">Spike A — Deterministic Token Optimization (Held-Out Eval)</h2>
+              <span id="spikeAStatus" class="mono muted-label">Loading...</span>
             </div>
-
             <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="spikeAHeading">
               <table class="data-table">
-                <caption class="visually-hidden">Spike A token compression, KV prefix alignment, P95 latency, and protected token preservation across QueryLens and SecureDoc-AI</caption>
+                <caption class="visually-hidden">Spike A token compression, KV prefix hit rate, P95 latency, and protected token preservation</caption>
                 <thead>
                   <tr>
                     <th scope="col">Workload</th>
                     <th scope="col" class="text-right">Prompts</th>
-                    <th scope="col" class="text-right">Avg Raw Tok</th>
-                    <th scope="col" class="text-right">Avg Opt Tok</th>
-                    <th scope="col" class="text-right">Tokens Saved %</th>
-                    <th scope="col" class="text-right">KV Prefix Align %</th>
-                    <th scope="col" class="text-right">P95 Latency (ms)</th>
-                    <th scope="col" class="text-right">Protected Tokens</th>
+                    <th scope="col" class="text-right">Tokens Saved</th>
+                    <th scope="col" class="text-right">KV Prefix Hit</th>
+                    <th scope="col" class="text-right">P95 Latency</th>
+                    <th scope="col" class="text-right">Protected</th>
                   </tr>
                 </thead>
                 <tbody id="spikeATableBody">
-                  <tr>
-                    <td colspan="8" class="empty-cell">Loading Spike A report...</td>
-                  </tr>
+                  <tr><td colspan="6" class="empty-cell">Loading report...</td></tr>
                 </tbody>
               </table>
             </div>
           </section>
 
-          <!-- ML Control Plane Benchmarks: Table + Pareto SVG + PGR -->
           <div class="bench-grid">
             <section class="panel-box" aria-labelledby="mlModelsHeading">
-              <div class="panel-box-head">
-                <h2 id="mlModelsHeading" class="panel-box-title">ML Control Plane — Router Model Comparison</h2>
+              <div class="panel-head">
+                <h2 id="mlModelsHeading" class="panel-title">ML Router Models (CPU)</h2>
                 <span id="mlBenchStatus" class="mono muted-label">Loading...</span>
               </div>
-
               <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="mlModelsHeading">
                 <table class="data-table">
-                  <caption class="visually-hidden">Comparison of Logistic Regression, HistGB/LightGBM, and ONNX INT8 router models on quality, latency, cost savings, and PGR</caption>
+                  <caption class="visually-hidden">Router model accuracy, ROC-AUC, F1, and CPU P95 latency</caption>
                   <thead>
                     <tr>
                       <th scope="col">Model</th>
-                      <th scope="col" class="text-right">ROC-AUC</th>
+                      <th scope="col" class="text-right">AUC</th>
                       <th scope="col" class="text-right">F1</th>
-                      <th scope="col" class="text-right">Accuracy</th>
-                      <th scope="col" class="text-right">Brier</th>
-                      <th scope="col" class="text-right">CPU P95 (ms)</th>
+                      <th scope="col" class="text-right">Acc</th>
+                      <th scope="col" class="text-right">CPU P95</th>
                     </tr>
                   </thead>
                   <tbody id="mlModelsTableBody">
-                    <tr>
-                      <td colspan="6" class="empty-cell">Loading ML control plane benchmark report...</td>
-                    </tr>
+                    <tr><td colspan="5" class="empty-cell">Loading report...</td></tr>
                   </tbody>
                 </table>
               </div>
-
-              <!-- Guardrail & Conformal Summary Sub-strip -->
-              <div id="guardrailBenchGrid" class="bench-subgrid mono"></div>
+              <div id="guardrailSummaryBar" class="inline-summary mono"></div>
             </section>
 
-            <!-- Inline SVG Cost-Quality Pareto Curve + PGR KPI Callout -->
             <section class="panel-box" aria-labelledby="paretoHeading">
-              <div class="panel-box-head">
-                <h2 id="paretoHeading" class="panel-box-title">Cost-Quality Pareto Curve &amp; PGR</h2>
-                <span id="paretoMeta" class="mono muted-label">Conformal Operating Frontier</span>
+              <div class="panel-head">
+                <h2 id="paretoHeading" class="panel-title">Cost-Quality Pareto Frontier</h2>
+                <span id="paretoKpiInline" class="mono text-primary">—</span>
               </div>
-
-              <div class="pgr-callout-strip">
-                <div class="pgr-callout">
-                  <span class="pgr-label">Performance Gap Recovered (PGR)</span>
-                  <span id="benchPgrValue" class="pgr-value mono text-primary">—</span>
-                </div>
-                <div class="pgr-callout">
-                  <span class="pgr-label">Conformal Risk Bound (alpha &lt;= 0.05)</span>
-                  <span id="benchRiskValue" class="pgr-value mono">—</span>
-                </div>
-                <div class="pgr-callout">
-                  <span class="pgr-label">Control Plane CPU P95</span>
-                  <span id="benchCpuP95Value" class="pgr-value mono">—</span>
-                </div>
-              </div>
-
               <figure class="pareto-figure">
-                <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 520 260" role="img" aria-labelledby="paretoSvgTitle paretoSvgDesc">
-                  <title id="paretoSvgTitle">Cost-Quality Pareto Frontier</title>
-                  <desc id="paretoSvgDesc">Plot of Cost Saved percentage on the horizontal axis versus Quality Retention percentage on the vertical axis across routing thresholds.</desc>
+                <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 500 230" role="img" aria-labelledby="paretoTitle">
+                  <title id="paretoTitle">Cost-Quality Pareto Frontier</title>
                 </svg>
-                <figcaption id="paretoCaption" class="pareto-caption mono">Populated automatically from ml_control_plane_benchmark.json.</figcaption>
+                <figcaption id="paretoCaption" class="pareto-caption mono"></figcaption>
               </figure>
             </section>
           </div>
 
-          <!-- Spike B: Local SpecServe -->
-          <section class="panel-box" aria-labelledby="spikeBHeading">
-            <div class="panel-box-head">
-              <h2 id="spikeBHeading" class="panel-box-title">Spike B — Local SpecServe Engine (Speculative Decoding)</h2>
-              <span id="spikeBStatusPill" class="status-pill mono" data-state="idle">CHECKING</span>
-            </div>
-            <div id="spikeBContent" class="spike-b-body">
-              <div class="empty-inline">Checking for local SpecServe benchmark report...</div>
-            </div>
+          <section id="spikeBBar" class="pipeline-strip" aria-label="Local SpecServe Benchmark Status">
+            <span class="pipeline-label muted-label">SpecServe GPU</span>
+            <span id="spikeBText" class="mono muted-label">Optional — run spikes/spike_b_speculative.py with llama-server to record local GPU speedup.</span>
           </section>
         </div>
       </section>
 
-      <!-- ================================================================
-           TAB 4: AUDIT LOG
-           ================================================================ -->
+      <!-- TAB 4: AUDIT LOG -->
       <section id="view-audit" class="tab-panel" role="tabpanel" aria-labelledby="tab-audit" hidden="until-found">
         <div class="audit-layout">
-          <div class="subbar audit-toolbar">
-            <div class="subbar-left audit-filters">
-              <div class="filter-field">
-                <label for="auditRouteFilter" class="muted-label">Route</label>
-                <select id="auditRouteFilter" class="select-input mono">
-                  <option value="all">All Tiers</option>
-                  <option value="local">local</option>
-                  <option value="cheap_cloud">cheap_cloud</option>
-                  <option value="frontier_cloud">frontier_cloud</option>
-                  <option value="cache">cache</option>
-                </select>
-              </div>
-
-              <div class="filter-field">
-                <label for="auditGuardrailFilter" class="muted-label">Guardrail</label>
-                <select id="auditGuardrailFilter" class="select-input mono">
-                  <option value="all">All Decisions</option>
-                  <option value="ALLOW">ALLOW</option>
-                  <option value="UNCERTAIN_ESCALATE">UNCERTAIN_ESCALATE</option>
-                  <option value="BLOCK">BLOCK</option>
-                </select>
-              </div>
-
-              <div class="filter-field">
-                <label for="auditSearchInput" class="muted-label">Search</label>
-                <input
-                  type="search"
-                  id="auditSearchInput"
-                  class="text-input mono"
-                  placeholder="Request ID, provider, model..."
-                />
-              </div>
+          <div class="subbar">
+            <div class="subbar-left">
+              <select id="auditRouteFilter" class="select-input mono" aria-label="Filter by route tier">
+                <option value="all">All Tiers</option>
+                <option value="local">local</option>
+                <option value="cheap_cloud">cheap_cloud</option>
+                <option value="frontier_cloud">frontier_cloud</option>
+                <option value="cache">cache</option>
+              </select>
+              <select id="auditGuardrailFilter" class="select-input mono" aria-label="Filter by guardrail decision">
+                <option value="all">All Guardrails</option>
+                <option value="ALLOW">ALLOW</option>
+                <option value="UNCERTAIN_ESCALATE">ESCALATE</option>
+                <option value="BLOCK">BLOCK</option>
+              </select>
+              <input type="search" id="auditSearchInput" class="text-input mono" placeholder="Search model, provider, ID..." aria-label="Search audit log" />
             </div>
-
             <div class="subbar-right">
               <span id="auditCountLabel" class="mono muted-label">0 records</span>
-              <button type="button" id="btnExportCsv" class="btn">Export CSV</button>
-              <button type="button" id="btnRefreshAudit" class="btn">Reload</button>
+              <button type="button" id="btnExportCsv" class="btn btn-compact">Export CSV</button>
             </div>
           </div>
 
           <div class="audit-table-area">
-            <div class="table-wrapper table-wrapper-full" tabindex="0" role="region" aria-label="Gateway Request Audit Log">
+            <div class="table-wrapper table-wrapper-full" tabindex="0" role="region" aria-label="Gateway Audit Log">
               <table class="data-table audit-table">
-                <caption class="visually-hidden">Real-time log of gateway requests with routing tier, guardrail decision, token savings, prefix alignment, latency, and cost savings</caption>
+                <caption class="visually-hidden">Gateway request audit log</caption>
                 <thead>
                   <tr>
                     <th scope="col">Time</th>
-                    <th scope="col">Request ID</th>
                     <th scope="col">Endpoint</th>
-                    <th scope="col">Model Routed</th>
-                    <th scope="col">Provider / Tier</th>
+                    <th scope="col">Model / Tier</th>
                     <th scope="col">Guardrail</th>
-                    <th scope="col" class="text-right">Tokens (Raw -&gt; Opt)</th>
-                    <th scope="col">Cache / Prefix</th>
-                    <th scope="col" class="text-right">Ctrl / Up (ms)</th>
-                    <th scope="col" class="text-right">Cost Saved</th>
+                    <th scope="col" class="text-right">Tokens</th>
+                    <th scope="col" class="text-right">Ctrl / Up</th>
+                    <th scope="col" class="text-right">Saved</th>
                   </tr>
                 </thead>
                 <tbody id="auditTableBody">
-                  <tr>
-                    <td colspan="10" class="empty-cell">No audit records captured yet. Send a request via Live Playground or /v1/chat/completions.</td>
-                  </tr>
+                  <tr><td colspan="7" class="empty-cell">No requests logged yet.</td></tr>
                 </tbody>
               </table>
             </div>
