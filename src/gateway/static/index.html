@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=6" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
-  <script src="/static/app.js?v=6" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <script src="/static/app.js?v=7" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -106,23 +106,13 @@
                   <button type="button" id="btnLayoutVertical" class="mode-btn active" data-layout="vertical" aria-pressed="true">Vertical</button>
                   <button type="button" id="btnLayoutHorizontal" class="mode-btn" data-layout="horizontal" aria-pressed="false">Horizontal</button>
                 </div>
-                <button type="button" id="btnBurstDemo" class="btn btn-compact" title="Fire 4 parallel live requests across all semantic rails">Test Burst</button>
-                <button type="button" id="btnMotionToggle" class="icon-btn icon-btn-sm" aria-label="Pause ambient motion" title="Pause ambient motion">
-                  <svg class="icon-pause" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <rect x="6" y="5" width="4" height="14" rx="1" />
-                    <rect x="14" y="5" width="4" height="14" rx="1" />
-                  </svg>
-                  <svg class="icon-play hidden" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <polygon points="7,5 19,12 7,19" />
-                  </svg>
-                </button>
                 <span id="kpiSlaPill" class="sla-pill" data-state="pass">&lt;30ms SLA</span>
                 <span id="deckLatencySummary" class="muted-label">P95: 0.0 ms</span>
               </div>
             </div>
 
             <div class="deck-status-bar mono">
-              <span id="deckActiveLabel" class="muted-label">Click any agent workload or Test Burst to observe live routing across Stations 1–4</span>
+              <span id="deckActiveLabel" class="muted-label">Click any agent below to fire a live request through Stations 1–4</span>
             </div>
 
             <div id="deckBody" class="deck-body" data-layout="vertical">
@@ -169,9 +159,8 @@
               <div class="flow-column">
                 <div class="flow-stage">
                   <canvas id="flowBackdropCanvas" class="flow-canvas" aria-hidden="true"></canvas>
-                  <svg id="signalFlowSvg" class="flow-svg" viewBox="0 0 940 324" role="img" aria-label="NeuroGate dynamic multi-stream routing pipeline to active LLM fleet"></svg>
+                  <svg id="signalFlowSvg" class="flow-svg" viewBox="0 0 940 326" role="img" aria-label="NeuroGate dynamic routing pipeline to active LLM fleet"></svg>
                 </div>
-                <div id="liveLanesBar" class="live-lanes-bar mono hidden" aria-label="Active concurrent routing lanes"></div>
               </div>
 
               <!-- Live Semantic Economy Summary -->
@@ -215,10 +204,7 @@
           <div class="telemetry-grid">
             <section class="panel-box chart-card" aria-labelledby="chartSpendHeading">
               <div class="chart-head">
-                <div class="chart-title-wrap">
-                  <h2 id="chartSpendHeading" class="panel-title">Cost Burn vs. Saved</h2>
-                  <span id="spendSourceTag" class="source-pill mono">Live</span>
-                </div>
+                <h2 id="chartSpendHeading" class="panel-title">Cost Burn vs. Saved</h2>
                 <span id="spendPctBadge" class="mono text-success fw-600">—</span>
               </div>
               <div id="spendBarsHost" class="bar-plot" role="group" aria-label="Baseline cost versus actual NeuroGate cost"></div>
@@ -230,10 +216,7 @@
 
             <section class="panel-box chart-card" aria-labelledby="chartTokenHeading">
               <div class="chart-head">
-                <div class="chart-title-wrap">
-                  <h2 id="chartTokenHeading" class="panel-title">Token Economy Breakdown</h2>
-                  <span id="tokenSourceTag" class="source-pill mono">Spike A Ref</span>
-                </div>
+                <h2 id="chartTokenHeading" class="panel-title">Token Economy Breakdown</h2>
                 <span id="tokenOptBadge" class="mono text-success fw-600">—</span>
               </div>
               <div id="tokenBarTrack" class="seg-track" role="group" aria-label="Token optimization attribution"></div>
@@ -243,10 +226,7 @@
 
             <section class="panel-box chart-card" aria-labelledby="chartLatHeading">
               <div class="chart-head">
-                <div class="chart-title-wrap">
-                  <h2 id="chartLatHeading" class="panel-title">Station Latency vs 30ms SLA</h2>
-                  <span id="latSourceTag" class="source-pill mono">Live</span>
-                </div>
+                <h2 id="chartLatHeading" class="panel-title">Station Latency vs 30ms SLA</h2>
                 <span id="latTotBadge" class="mono text-success fw-600">—</span>
               </div>
               <div class="lat-plot-wrap">
@@ -362,13 +342,13 @@
             <div class="pane-header">
               <h2 class="pane-title">Request Composer</h2>
               <div class="meta-strip mono">
-                <label class="pg-model-wrap" for="pgModelInput">
+                <label class="pg-model-wrap" for="pgModelSelect">
                   <span class="muted-label">Model</span>
-                  <input id="pgModelInput" list="pgModelList" class="text-input text-input-sm mono" value="neurogate-auto" aria-label="Target model or auto router" />
-                  <datalist id="pgModelList">
-                    <option value="neurogate-auto"></option>
-                  </datalist>
+                  <select id="pgModelSelect" class="select-input mono" aria-label="Target LLM model">
+                    <option value="neurogate-auto">neurogate-auto (Auto Router)</option>
+                  </select>
                 </label>
+                <input id="pgCustomModelInput" type="text" class="text-input text-input-sm mono hidden" placeholder="e.g. deepseek-chat" aria-label="Custom model identifier" />
                 <span id="pgEstTokens">~0 tok</span>
               </div>
             </div>

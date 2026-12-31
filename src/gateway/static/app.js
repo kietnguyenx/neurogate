@@ -82,7 +82,6 @@ const state = {
     try { return localStorage.getItem("neurogate-deck-layout") === "horizontal" ? "horizontal" : "vertical"; }
     catch { return "vertical"; }
   })(),
-  motionPaused: false,
   activeTab: "overview",
   metrics: null,
   benchmarks: null,
@@ -358,22 +357,8 @@ function applyDeckLayout(layout, persist = true) {
   requestAnimationFrame(startBackdropCanvas);
 }
 
-function toggleMotionPause() {
-  state.motionPaused = !state.motionPaused;
-  document.documentElement.classList.toggle("motion-paused", state.motionPaused);
-  const btn = byId("btnMotionToggle");
-  if (btn) {
-    const label = state.motionPaused ? "Resume ambient motion" : "Pause ambient motion";
-    btn.setAttribute("aria-label", label);
-    btn.title = label;
-    btn.querySelector(".icon-pause")?.classList.toggle("hidden", state.motionPaused);
-    btn.querySelector(".icon-play")?.classList.toggle("hidden", !state.motionPaused);
-  }
-  startBackdropCanvas();
-}
-
 /* ============================================================================
- * 100% Dynamic LLM Destination Fleet (Zero Hardcoding!)
+ * 100% Dynamic LLM Destination Fleet (Zero Hardcoding, Zero Mock Clutter!)
  * ========================================================================== */
 
 function formatProviderName(raw) {
@@ -416,13 +401,14 @@ function buildDynamicDestinations() {
   ];
 
   const providers = Array.isArray(state.metrics?.bandit_providers) ? state.metrics.bandit_providers : [];
+  const realProviders = providers.filter((p) => !String(p.provider || "").startsWith("mock_"));
+  const listToUse = realProviders.length ? realProviders : providers;
   const seen = new Set(["block_403", "semantic_cache"]);
 
-  providers.forEach((p) => {
+  listToUse.forEach((p) => {
     const pid = String(p.provider || "").trim();
     if (!pid || seen.has(pid)) return;
     seen.add(pid);
-    // Normalize mock tiers based on name so colors still convey Cheap/Local vs Frontier accurately
     let normTier = String(p.tier || "cheap_cloud").toLowerCase();
     if (normTier === "mock") normTier = pid.includes("frontier") ? "frontier_cloud" : "cheap_cloud";
     dests.push({
@@ -436,9 +422,9 @@ function buildDynamicDestinations() {
     });
   });
 
-  // Also auto-add any custom/dynamic routed provider or model seen in live traffic!
+  // Auto-add any custom non-mock provider/model seen in live traffic!
   state.activeStreams.forEach((st) => {
-    if (!st.destId || seen.has(st.destId)) return;
+    if (!st.destId || seen.has(st.destId) || String(st.destId).startsWith("mock_")) return;
     seen.add(st.destId);
     dests.push({
       id: st.destId,
@@ -458,18 +444,24 @@ function resolveDestIdForEvent(provider, tier, guardrailAction, cacheHit) {
   if (guardrailAction === "BLOCK") return "block_403";
   if (cacheHit || tier === "cache") return "semantic_cache";
   const dests = buildDynamicDestinations();
-  const direct = dests.find((d) => d.id === provider);
+  const pid = String(provider || "").trim();
+  const direct = dests.find((d) => d.id === pid);
   if (direct) return direct.id;
-  // Fallback match by tier
-  const byTier = dests.find((d) => d.source === "s4" && d.tier === tier);
+  // Map mock demo fallback cleanly onto the matching configured tier node
+  const normTier = pid === "mock_frontier"
+    ? "frontier_cloud"
+    : pid === "mock_local"
+      ? (tier === "local" ? "local" : "cheap_cloud")
+      : tier;
+  const byTier = dests.find((d) => d.source === "s4" && d.tier === normTier);
   if (byTier) return byTier.id;
-  return provider || "mock_local";
+  return dests.find((d) => d.source === "s4")?.id || "semantic_cache";
 }
 
 function pushLiveStream({ agentIdx, agentName, destId, modelLabel, tier, ms }) {
   const now = Date.now();
-  // Keep concurrent streams within a 6s window (max 5 visible lanes), deduplicated by (agentIdx, destId)
-  const fresh = state.activeStreams.filter((s) => now - s.ts < 6000 && !(s.agentIdx === agentIdx && s.destId === destId));
+  // Only show concurrent parallel streams when requests genuinely arrive within 1.8s of each other
+  const fresh = state.activeStreams.filter((s) => now - s.ts < 1800 && !(s.agentIdx === agentIdx && s.destId === destId));
   fresh.unshift({
     agentIdx: clamp(num(agentIdx, 0), 0, AGENTS.length - 1),
     agentName: agentName || AGENTS[0].label,
@@ -478,9 +470,9 @@ function pushLiveStream({ agentIdx, agentName, destId, modelLabel, tier, ms }) {
     tier,
     ms: num(ms, 4.5),
     ts: now,
-    dur: `${(0.72 + (fresh.length % 4) * 0.12).toFixed(2)}s`,
+    dur: `${(0.74 + (fresh.length % 3) * 0.12).toFixed(2)}s`,
   });
-  state.activeStreams = fresh.slice(0, 5);
+  state.activeStreams = fresh.slice(0, 4);
 }
 
 /* ============================================================================
@@ -538,8 +530,9 @@ function renderSignalFlowSvg() {
     const twoRows = nDest > 5;
     const row1Count = twoRows ? Math.ceil(nDest / 2) : nDest;
     const row2Count = twoRows ? nDest - row1Count : 0;
-    const cardW = 166, cardH = 44, gapX = 12;
-    const H = twoRows ? 322 : 264;
+    const cardW = twoRows && row1Count <= 4 ? 196 : 166;
+    const cardH = 44, gapX = 14;
+    const H = twoRows ? 326 : 268;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
     const agXs = [110, 290, 470, 650, 830];
@@ -555,16 +548,16 @@ function renderSignalFlowSvg() {
       const startX = (W - totalW) / 2;
       return {
         cx: startX + idxInRow * (cardW + gapX) + cardW / 2,
-        topY: isRow2 ? 268 : 208,
+        topY: isRow2 ? 270 : 210,
         row: isRow2 ? 2 : 1,
       };
     });
 
-    // Subtle Tier Annotations
+    // Clean corner tier labels positioned strictly outside wire corridors (zero text/wire overlap!)
     nodes.push(
-      svgEl("text", { x: 16, y: 14, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 1 · AGENTS — CLICK TO FIRE (${activeAgentColor.size}/${AGENTS.length})`),
-      svgEl("text", { x: 16, y: 92, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 2 · CPU CONTROL PLANE (${streams.length} ${streams.length > 1 ? "CONCURRENT" : "ACTIVE"})`),
-      svgEl("text", { x: 16, y: 198, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 3 · DYNAMIC LLM FLEET & INTERLOCKS (${nDest} NODES)`)
+      svgEl("text", { x: 14, y: 14, fill: c.muted, "font-size": 9.2, class: "mono" }, "AGENTS"),
+      svgEl("text", { x: 926, y: 94, fill: c.muted, "font-size": 9.2, "text-anchor": "end", class: "mono" }, "CONTROL PLANE"),
+      svgEl("text", { x: 14, y: 200, fill: c.muted, "font-size": 9.2, class: "mono" }, `ROUTING TARGETS (${nDest})`)
     );
 
     // Subtle Idle Guide Wires
@@ -800,27 +793,6 @@ function renderSignalFlowSvg() {
   }
 
   svg.replaceChildren(...nodes);
-  renderLiveLanesBar(c);
-}
-
-function renderLiveLanesBar(c) {
-  const bar = byId("liveLanesBar");
-  if (!bar) return;
-  const realStreams = state.activeStreams.filter((s) => !s.idleDefault);
-  bar.classList.toggle("hidden", realStreams.length === 0);
-  if (!realStreams.length) return;
-
-  bar.replaceChildren(
-    el("span", { className: "muted-label", text: `Active Lanes (${realStreams.length}):` }),
-    ...realStreams.map((s) => {
-      const col = tierColor(s.tier, c);
-      const dot = el("span", { className: "leg-dot" });
-      dot.style.background = col;
-      const msSpan = el("span", { text: `${num(s.ms).toFixed(1)}ms` });
-      msSpan.style.color = col;
-      return el("span", { className: "lane-pill" }, dot, `${s.agentName} -> `, el("strong", { text: s.modelLabel }), msSpan);
-    })
-  );
 }
 
 /* ============================================================================
@@ -846,7 +818,7 @@ function startBackdropCanvas() {
   const c = themeColors();
   const isDark = state.theme === "dark";
   const palette = [c.mint, c.sky, c.amber, c.rose, c.primary];
-  const reduceMotion = state.motionPaused || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
 
   const pts = Array.from({ length: 26 }, (_, i) => ({
     x: ((i * 73) % 100) / 100 * W,
@@ -896,14 +868,14 @@ function startBackdropCanvas() {
   drawFrame();
 }
 
-async function fireLiveAgentPreset(presetKey, { silentRefresh = false } = {}) {
+async function fireLiveAgentPreset(presetKey) {
   const preset = PRESETS[presetKey];
   if (!preset) return;
 
   const agIdx = Math.max(0, AGENTS.findIndex((a) => a.key === presetKey));
   document.querySelectorAll(".agent-btn").forEach((b) => b.classList.toggle("active", b.dataset.fire === presetKey));
   const lbl = byId("deckActiveLabel");
-  if (lbl && !silentRefresh) lbl.textContent = `Dispatching live request for ${preset.label} through /v1/chat/completions...`;
+  if (lbl) lbl.textContent = `Dispatching live request for ${preset.label} through /v1/chat/completions...`;
 
   const messages = [];
   if (preset.context) messages.push({ role: "tool", tool_call_id: "deck_ctx", content: preset.context });
@@ -928,33 +900,10 @@ async function fireLiveAgentPreset(presetKey, { silentRefresh = false } = {}) {
 
     if (lbl) lbl.textContent = `${preset.label} -> ${model} (${ctrlMs.toFixed(1)} ms CPU · ${guard})`;
     renderSignalFlowSvg();
-    if (!silentRefresh) {
-      loadMetrics();
-      loadAudit();
-    }
-  } catch (err) {
-    showToast(`Signal fire failed: ${err.message}`, "error");
-  }
-}
-
-async function runConcurrentBurst() {
-  const btn = byId("btnBurstDemo");
-  if (btn) btn.disabled = true;
-  const lbl = byId("deckActiveLabel");
-  if (lbl) lbl.textContent = "Firing 4 real concurrent agent requests across Stations 1–4...";
-  try {
-    // Fire Codex twice first if needed or fire 4 distinct live presets in parallel!
-    await Promise.all([
-      fireLiveAgentPreset("querylens_sql", { silentRefresh: true }),
-      fireLiveAgentPreset("securedoc_legal", { silentRefresh: true }),
-      fireLiveAgentPreset("codex_cache", { silentRefresh: true }),
-      fireLiveAgentPreset("indirect_injection", { silentRefresh: true }),
-    ]);
-    if (lbl) lbl.textContent = `Concurrent burst complete (${state.activeStreams.length} parallel lanes active)`;
     loadMetrics();
     loadAudit();
-  } finally {
-    if (btn) btn.disabled = false;
+  } catch (err) {
+    showToast(`Signal fire failed: ${err.message}`, "error");
   }
 }
 
@@ -1069,7 +1018,6 @@ function renderTelemetryCharts() {
   const spendData = buildSpendSeriesFromAudit();
   const spendHost = byId("spendBarsHost");
   if (spendHost) {
-    byId("spendSourceTag").textContent = spendData.isLive ? "Live" : "Preview";
     const maxBase = Math.max(...spendData.items.map((d) => d.baseline), 0.0001);
     const cols = spendData.items.map((d, i) => {
       const baseBar = el("div", { className: "bar-base" });
@@ -1095,7 +1043,6 @@ function renderTelemetryCharts() {
   const track = byId("tokenBarTrack");
   const leg = byId("tokenLegendList");
   if (track && leg) {
-    byId("tokenSourceTag").textContent = tokData.isLive ? "Live" : "Spike A Ref";
     byId("tokenOptBadge").textContent = `${tokData.optPct}% Optimized`;
     const colorMap = { cache: c.mint, crusher: c.sky, prefix: c.amber, billed: c.borderStrong };
 
@@ -1130,7 +1077,6 @@ function renderTelemetryCharts() {
   const latData = buildLatencySamples();
   const latHost = byId("latBarsHost");
   if (latHost) {
-    byId("latSourceTag").textContent = latData.isLive ? "Live" : "Bench Ref";
     const maxMs = Math.max(SLA_MS, ...latData.items.map((d) => d.s1 + d.s2 + d.s3 + d.s4));
     const cols = latData.items.map((d, i) => {
       const px = (v) => `${v > 0 ? Math.max(3, Math.round((v / maxMs) * 76)) : 0}px`;
@@ -1373,9 +1319,34 @@ async function loadMetrics() {
 async function loadModelsList() {
   try {
     const data = await fetchJson("/v1/models");
-    const listEl = byId("pgModelList");
-    if (!listEl || !Array.isArray(data.data)) return;
-    listEl.replaceChildren(...data.data.map((m) => el("option", { value: m.id })));
+    const sel = byId("pgModelSelect");
+    if (!sel || !Array.isArray(data.data)) return;
+    const prev = sel.value || "neurogate-auto";
+
+    const groups = {
+      auto_router: { label: "Auto Router", items: [] },
+      local: { label: "Local GPU / SpecServe", items: [] },
+      cheap_cloud: { label: "Cheap Cloud", items: [] },
+      frontier_cloud: { label: "Frontier Cloud", items: [] },
+    };
+    data.data.forEach((m) => {
+      if (!m?.id || m.tier === "mock" || String(m.id).startsWith("mock/")) return;
+      const bucket = groups[m.tier] || groups.cheap_cloud;
+      bucket.items.push(m.id);
+    });
+
+    const frag = [];
+    Object.values(groups).forEach((g) => {
+      if (!g.items.length) return;
+      frag.push(
+        el("optgroup", { label: g.label },
+          ...g.items.map((id) => el("option", { value: id, text: id === "neurogate-auto" ? "neurogate-auto (ML Router)" : id }))
+        )
+      );
+    });
+    frag.push(el("optgroup", { label: "Other" }, el("option", { value: "__custom__", text: "Custom model ID..." })));
+    sel.replaceChildren(...frag);
+    if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
   } catch { /* ignore */ }
 }
 
@@ -1405,8 +1376,6 @@ function initControls() {
   applyDeckLayout(state.deckLayout, false);
   byId("btnLayoutVertical")?.addEventListener("click", () => applyDeckLayout("vertical", true));
   byId("btnLayoutHorizontal")?.addEventListener("click", () => applyDeckLayout("horizontal", true));
-  byId("btnBurstDemo")?.addEventListener("click", runConcurrentBurst);
-  byId("btnMotionToggle")?.addEventListener("click", toggleMotionPause);
 
   const slider = byId("cfgCostQualitySlider");
   const out = byId("cfgCostQualityValue");
@@ -1536,7 +1505,10 @@ async function runAnalyze() {
 async function runSend() {
   const prompt = (byId("pgUserPrompt")?.value || "").trim();
   const context = (byId("pgContextInput")?.value || "").trim();
-  const modelVal = (byId("pgModelInput")?.value || "neurogate-auto").trim() || "neurogate-auto";
+  const selVal = byId("pgModelSelect")?.value || "neurogate-auto";
+  const modelVal = selVal === "__custom__"
+    ? ((byId("pgCustomModelInput")?.value || "").trim() || "neurogate-auto")
+    : selVal;
   if (!prompt) return showToast("Enter a prompt first.", "error");
 
   const btn = byId("btnSend");
@@ -1632,6 +1604,13 @@ function initPlayground() {
   const promptEl = byId("pgUserPrompt");
   const ctxEl = byId("pgContextInput");
   const details = byId("pgContextDetails");
+  const modelSel = byId("pgModelSelect");
+  const customInput = byId("pgCustomModelInput");
+  modelSel?.addEventListener("change", () => {
+    const isCustom = modelSel.value === "__custom__";
+    customInput?.classList.toggle("hidden", !isCustom);
+    if (isCustom) customInput?.focus();
+  });
   promptEl?.addEventListener("input", updateTokenEstimate);
   ctxEl?.addEventListener("input", updateTokenEstimate);
 

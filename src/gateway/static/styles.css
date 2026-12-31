@@ -183,7 +183,6 @@ body {
   transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 .icon-btn:hover { color: var(--fg); border-color: var(--border-strong); background: var(--hover); }
-.icon-btn-sm { inline-size: 26px; block-size: 26px; }
 
 /* Declarative Theme Icon Visibility */
 :root[data-theme="dark"] #btnThemeToggle .icon-moon { display: none; }
@@ -551,26 +550,6 @@ body {
     will-change: stroke-dashoffset;
   }
 }
-.motion-paused .fiber-line { animation: none; }
-
-.live-lanes-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-}
-.lane-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--muted);
-}
-.lane-pill strong { color: var(--fg); font-weight: 600; }
 
 /* Economy Summary Cards */
 .econ-hero {
@@ -610,15 +589,6 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-.chart-title-wrap { display: inline-flex; align-items: center; gap: 7px; }
-.source-pill {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
 }
 
 .bar-plot {
