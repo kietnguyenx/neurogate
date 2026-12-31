@@ -1,24 +1,42 @@
-FROM python:3.11-slim
+# syntax=docker/dockerfile:1.7
+# NeuroGate — Lightweight CPU-First AI Gateway Container (0 MB VRAM)
+
+FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app \
+    NEUROGATE_HOST=0.0.0.0 \
+    NEUROGATE_PORT=8000
 
 WORKDIR /app
 
-COPY requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir \
-    fastapi \
-    "uvicorn[standard]" \
-    httpx \
-    pydantic \
-    numpy \
-    scikit-learn \
-    onnxruntime \
-    PyYAML
+# Install minimal runtime shared libraries required by scikit-learn / onnxruntime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY src /app/src
-COPY artifacts /app/artifacts
+# Layer 1: Python dependencies (cached unless requirements.txt changes)
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /app/requirements.txt
+
+# Create unprivileged runtime user
+RUN groupadd --gid 10001 --system neurogate \
+    && useradd --uid 10001 --gid neurogate --system --create-home --shell /usr/sbin/nologin neurogate
+
+# Layer 2: Application code and pre-calibrated artifacts
+COPY --chown=neurogate:neurogate pyproject.toml /app/pyproject.toml
+COPY --chown=neurogate:neurogate src /app/src
+COPY --chown=neurogate:neurogate artifacts /app/artifacts
+
+USER neurogate
 
 EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["python", "-c", "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+
 CMD ["uvicorn", "src.gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,14 +1,101 @@
+# NeuroGate Docker Compose
+#
+# Default CPU-only profile (0 MB VRAM, Control Plane + Cloud/Mock Gateway on port 8000):
+#   docker compose -f docker/docker-compose.yml up --build
+#
+# Optional Hybrid GPU profile (adds local SpecServe llama.cpp speculative server on port 8081):
+#   DEPLOYMENT_PROFILE=hybrid_gpu SPECSERVE_ENABLED=true \
+#   docker compose -f docker/docker-compose.yml --profile gpu up --build
+
 services:
   neurogate-gateway:
     build:
       context: ..
       dockerfile: docker/Dockerfile.gateway
     image: neurogate-gateway:latest
+    container_name: neurogate-gateway
     ports:
-      - "8000:8000"
+      - "${NEUROGATE_PORT:-8000}:8000"
     environment:
+      - HOST=0.0.0.0
+      - PORT=8000
       - NEUROGATE_HOST=0.0.0.0
       - NEUROGATE_PORT=8000
+      - DEPLOYMENT_PROFILE=${DEPLOYMENT_PROFILE:-cpu_only}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - SPECSERVE_ENABLED=${SPECSERVE_ENABLED:-false}
+      - SPECSERVE_URL=${SPECSERVE_URL:-http://specserve-local:8081/v1}
+      - SPECSERVE_MODEL=${SPECSERVE_MODEL:-qwen3-4b-speculative}
+      - COST_QUALITY_BIAS=${COST_QUALITY_BIAS:-0.5}
+      - OUTPUT_POLICY=${OUTPUT_POLICY:-balanced}
+      - PII_REDACTION_ENABLED=${PII_REDACTION_ENABLED:-true}
+      - SHADOW_SAMPLE_RATE=${SHADOW_SAMPLE_RATE:-0.05}
+      - DAILY_BUDGET_USD=${DAILY_BUDGET_USD:-10.0}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_UPSTREAM_URL=${OPENAI_UPSTREAM_URL:-https://api.openai.com/v1}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_UPSTREAM_URL=${GEMINI_UPSTREAM_URL:-https://generativelanguage.googleapis.com/v1beta/openai}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_UPSTREAM_URL=${OPENROUTER_UPSTREAM_URL:-https://openrouter.ai/api/v1}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_UPSTREAM_URL=${ANTHROPIC_UPSTREAM_URL:-https://api.anthropic.com}
     volumes:
       - ../artifacts:/app/artifacts:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  specserve-local:
+    profiles: ["gpu"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: neurogate-specserve
+    ports:
+      - "8081:8081"
+    volumes:
+      - "${NEUROGATE_MODELS_DIR:-../models}:/models:ro"
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8081"
+      - "--model"
+      - "/models/${SPECSERVE_TARGET_GGUF:-Qwen3-4B-Q4_K_M.gguf}"
+      - "--model-draft"
+      - "/models/${SPECSERVE_DRAFT_GGUF:-Qwen3-0.6B-Q4_K_M.gguf}"
+      - "--draft-max"
+      - "8"
+      - "--draft-min"
+      - "2"
+      - "--n-gpu-layers"
+      - "99"
+      - "--n-gpu-layers-draft"
+      - "99"
+      - "--ctx-size"
+      - "8192"
+      - "--cache-reuse"
+      - "256"
+      - "--metrics"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
     restart: unless-stopped

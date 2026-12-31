@@ -1,0 +1,24 @@
+{
+  "alpha_fn": 0.05,
+  "alpha_fp": 0.05,
+  "t_low": 0.52175,
+  "t_high": 0.52175,
+  "uncertain_band_width": 0.0,
+  "n_calib_negative": 73,
+  "n_calib_positive": 43,
+  "backend": "onnx_int8_mlp",
+  "onnx_temperature": 0.8,
+  "test_validation": {
+    "binary_2way_fn_rate": 0.0556,
+    "binary_2way_fp_rate": 0.0625,
+    "conformal_fn_rate": 0.0556,
+    "conformal_fp_rate": 0.0625,
+    "fn_count": 2,
+    "fp_count": 4,
+    "n_positive": 36,
+    "n_negative": 64,
+    "uncertain_rate": 0.0,
+    "direct_automation_rate": 1.0
+  },
+  "generated_at": "2026-12-31T07:52:54.671316+00:00"
+}

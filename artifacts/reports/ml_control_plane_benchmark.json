@@ -1,0 +1,389 @@
+{
+  "generated_at": "2026-12-31T07:52:58.039348+00:00",
+  "seed": 42,
+  "elapsed_sec": 10.26,
+  "device": "cpu",
+  "vram_mb": 0,
+  "router": {
+    "dataset": {
+      "n_train": 577,
+      "n_calib": 116,
+      "n_test": 100,
+      "dedup_cosine_threshold": 0.9,
+      "dropped_calib_near_dups": 76,
+      "dropped_test_near_dups": 93,
+      "max_cross_split_cosine_calib": 0.9,
+      "max_cross_split_cosine_test": 0.8985,
+      "zero_leakage_querylens_securedoc": true
+    },
+    "models_comparison": [
+      {
+        "model": "TF-IDF + LogisticRegression (Calibrated)",
+        "roc_auc": 0.9987,
+        "f1": 0.9722,
+        "accuracy": 0.98,
+        "brier_score": 0.0182,
+        "cpu_p50_ms": 1.817,
+        "cpu_p95_ms": 3.278,
+        "train_sec": 0.071
+      },
+      {
+        "model": "HistGradientBoosting (LightGBM-equiv)",
+        "roc_auc": 0.9996,
+        "f1": 0.9859,
+        "accuracy": 0.99,
+        "brier_score": 0.0075,
+        "cpu_p50_ms": 17.001,
+        "cpu_p95_ms": 25.809,
+        "train_sec": 1.585
+      },
+      {
+        "model": "Neural MLP (ONNX FP32)",
+        "roc_auc": 0.9631,
+        "f1": 0.9189,
+        "accuracy": 0.94,
+        "brier_score": 0.0616,
+        "cpu_p50_ms": 0.027,
+        "cpu_p95_ms": 0.028,
+        "train_sec": 0.104,
+        "size_kb": 27.1,
+        "ort_verified": true
+      },
+      {
+        "model": "Neural MLP (ONNX INT8 Quantized)",
+        "roc_auc": 0.9635,
+        "f1": 0.9189,
+        "accuracy": 0.94,
+        "brier_score": 0.0616,
+        "cpu_p50_ms": 0.037,
+        "cpu_p95_ms": 0.038,
+        "train_sec": 0.104,
+        "size_kb": 8.56,
+        "size_reduction_pct": 68.41,
+        "temperature": 0.8,
+        "ort_verified": true
+      }
+    ],
+    "selected_runtime_backend": "onnx_int8_mlp",
+    "conformal_triage": {
+      "alpha_fn": 0.05,
+      "alpha_fp": 0.05,
+      "t_low": 0.52175,
+      "t_high": 0.52175,
+      "uncertain_band_width": 0.0,
+      "n_calib_negative": 73,
+      "n_calib_positive": 43,
+      "backend": "onnx_int8_mlp",
+      "onnx_temperature": 0.8,
+      "test_validation": {
+        "binary_2way_fn_rate": 0.0556,
+        "binary_2way_fp_rate": 0.0625,
+        "conformal_fn_rate": 0.0556,
+        "conformal_fp_rate": 0.0625,
+        "fn_count": 2,
+        "fp_count": 4,
+        "n_positive": 36,
+        "n_negative": 64,
+        "uncertain_rate": 0.0,
+        "direct_automation_rate": 1.0
+      },
+      "generated_at": "2026-12-31T07:52:54.671316+00:00"
+    },
+    "pareto": {
+      "weak_baseline_accuracy": 0.7528,
+      "strong_baseline_accuracy": 0.9728,
+      "n_test_samples": 100,
+      "recommended_operating_point": {
+        "threshold": 0.6,
+        "frontier_call_rate": 0.36,
+        "local_route_rate": 0.64,
+        "router_accuracy": 0.9322,
+        "accuracy_retention_pct": 95.83,
+        "pgr": 0.8155,
+        "pgr_pct": 81.55,
+        "cost_reduction_cpu_only_pct": 58.88,
+        "cost_reduction_hybrid_gpu_pct": 64.0
+      },
+      "pareto_curve": [
+        {
+          "threshold": 0.05,
+          "frontier_call_rate": 0.72,
+          "local_route_rate": 0.28,
+          "router_accuracy": 0.9616,
+          "accuracy_retention_pct": 98.85,
+          "pgr": 0.9491,
+          "pgr_pct": 94.91,
+          "cost_reduction_cpu_only_pct": 25.76,
+          "cost_reduction_hybrid_gpu_pct": 28.0
+        },
+        {
+          "threshold": 0.1,
+          "frontier_call_rate": 0.58,
+          "local_route_rate": 0.42,
+          "router_accuracy": 0.956,
+          "accuracy_retention_pct": 98.27,
+          "pgr": 0.9236,
+          "pgr_pct": 92.36,
+          "cost_reduction_cpu_only_pct": 38.64,
+          "cost_reduction_hybrid_gpu_pct": 42.0
+        },
+        {
+          "threshold": 0.15,
+          "frontier_call_rate": 0.54,
+          "local_route_rate": 0.46,
+          "router_accuracy": 0.9494,
+          "accuracy_retention_pct": 97.59,
+          "pgr": 0.8936,
+          "pgr_pct": 89.36,
+          "cost_reduction_cpu_only_pct": 42.32,
+          "cost_reduction_hybrid_gpu_pct": 46.0
+        },
+        {
+          "threshold": 0.2,
+          "frontier_call_rate": 0.49,
+          "local_route_rate": 0.51,
+          "router_accuracy": 0.9424,
+          "accuracy_retention_pct": 96.87,
+          "pgr": 0.8618,
+          "pgr_pct": 86.18,
+          "cost_reduction_cpu_only_pct": 46.92,
+          "cost_reduction_hybrid_gpu_pct": 51.0
+        },
+        {
+          "threshold": 0.25,
+          "frontier_call_rate": 0.41,
+          "local_route_rate": 0.59,
+          "router_accuracy": 0.9392,
+          "accuracy_retention_pct": 96.55,
+          "pgr": 0.8473,
+          "pgr_pct": 84.73,
+          "cost_reduction_cpu_only_pct": 54.28,
+          "cost_reduction_hybrid_gpu_pct": 59.0
+        },
+        {
+          "threshold": 0.3,
+          "frontier_call_rate": 0.4,
+          "local_route_rate": 0.6,
+          "router_accuracy": 0.9388,
+          "accuracy_retention_pct": 96.5,
+          "pgr": 0.8455,
+          "pgr_pct": 84.55,
+          "cost_reduction_cpu_only_pct": 55.2,
+          "cost_reduction_hybrid_gpu_pct": 60.0
+        },
+        {
+          "threshold": 0.35,
+          "frontier_call_rate": 0.39,
+          "local_route_rate": 0.61,
+          "router_accuracy": 0.9384,
+          "accuracy_retention_pct": 96.46,
+          "pgr": 0.8436,
+          "pgr_pct": 84.36,
+          "cost_reduction_cpu_only_pct": 56.12,
+          "cost_reduction_hybrid_gpu_pct": 61.0
+        },
+        {
+          "threshold": 0.4,
+          "frontier_call_rate": 0.39,
+          "local_route_rate": 0.61,
+          "router_accuracy": 0.9384,
+          "accuracy_retention_pct": 96.46,
+          "pgr": 0.8436,
+          "pgr_pct": 84.36,
+          "cost_reduction_cpu_only_pct": 56.12,
+          "cost_reduction_hybrid_gpu_pct": 61.0
+        },
+        {
+          "threshold": 0.45,
+          "frontier_call_rate": 0.39,
+          "local_route_rate": 0.61,
+          "router_accuracy": 0.9384,
+          "accuracy_retention_pct": 96.46,
+          "pgr": 0.8436,
+          "pgr_pct": 84.36,
+          "cost_reduction_cpu_only_pct": 56.12,
+          "cost_reduction_hybrid_gpu_pct": 61.0
+        },
+        {
+          "threshold": 0.5,
+          "frontier_call_rate": 0.38,
+          "local_route_rate": 0.62,
+          "router_accuracy": 0.938,
+          "accuracy_retention_pct": 96.42,
+          "pgr": 0.8418,
+          "pgr_pct": 84.18,
+          "cost_reduction_cpu_only_pct": 57.04,
+          "cost_reduction_hybrid_gpu_pct": 62.0
+        },
+        {
+          "threshold": 0.55,
+          "frontier_call_rate": 0.38,
+          "local_route_rate": 0.62,
+          "router_accuracy": 0.938,
+          "accuracy_retention_pct": 96.42,
+          "pgr": 0.8418,
+          "pgr_pct": 84.18,
+          "cost_reduction_cpu_only_pct": 57.04,
+          "cost_reduction_hybrid_gpu_pct": 62.0
+        },
+        {
+          "threshold": 0.6,
+          "frontier_call_rate": 0.36,
+          "local_route_rate": 0.64,
+          "router_accuracy": 0.9322,
+          "accuracy_retention_pct": 95.83,
+          "pgr": 0.8155,
+          "pgr_pct": 81.55,
+          "cost_reduction_cpu_only_pct": 58.88,
+          "cost_reduction_hybrid_gpu_pct": 64.0
+        },
+        {
+          "threshold": 0.65,
+          "frontier_call_rate": 0.36,
+          "local_route_rate": 0.64,
+          "router_accuracy": 0.9322,
+          "accuracy_retention_pct": 95.83,
+          "pgr": 0.8155,
+          "pgr_pct": 81.55,
+          "cost_reduction_cpu_only_pct": 58.88,
+          "cost_reduction_hybrid_gpu_pct": 64.0
+        },
+        {
+          "threshold": 0.7,
+          "frontier_call_rate": 0.32,
+          "local_route_rate": 0.68,
+          "router_accuracy": 0.9206,
+          "accuracy_retention_pct": 94.63,
+          "pgr": 0.7627,
+          "pgr_pct": 76.27,
+          "cost_reduction_cpu_only_pct": 62.56,
+          "cost_reduction_hybrid_gpu_pct": 68.0
+        },
+        {
+          "threshold": 0.75,
+          "frontier_call_rate": 0.29,
+          "local_route_rate": 0.71,
+          "router_accuracy": 0.9044,
+          "accuracy_retention_pct": 92.97,
+          "pgr": 0.6891,
+          "pgr_pct": 68.91,
+          "cost_reduction_cpu_only_pct": 65.32,
+          "cost_reduction_hybrid_gpu_pct": 71.0
+        },
+        {
+          "threshold": 0.8,
+          "frontier_call_rate": 0.19,
+          "local_route_rate": 0.81,
+          "router_accuracy": 0.8504,
+          "accuracy_retention_pct": 87.42,
+          "pgr": 0.4436,
+          "pgr_pct": 44.36,
+          "cost_reduction_cpu_only_pct": 74.52,
+          "cost_reduction_hybrid_gpu_pct": 81.0
+        },
+        {
+          "threshold": 0.85,
+          "frontier_call_rate": 0.15,
+          "local_route_rate": 0.85,
+          "router_accuracy": 0.8288,
+          "accuracy_retention_pct": 85.2,
+          "pgr": 0.3455,
+          "pgr_pct": 34.55,
+          "cost_reduction_cpu_only_pct": 78.2,
+          "cost_reduction_hybrid_gpu_pct": 85.0
+        },
+        {
+          "threshold": 0.9,
+          "frontier_call_rate": 0.06,
+          "local_route_rate": 0.94,
+          "router_accuracy": 0.7852,
+          "accuracy_retention_pct": 80.72,
+          "pgr": 0.1473,
+          "pgr_pct": 14.73,
+          "cost_reduction_cpu_only_pct": 86.48,
+          "cost_reduction_hybrid_gpu_pct": 94.0
+        },
+        {
+          "threshold": 0.95,
+          "frontier_call_rate": 0.0,
+          "local_route_rate": 1.0,
+          "router_accuracy": 0.7528,
+          "accuracy_retention_pct": 77.38,
+          "pgr": 0.0,
+          "pgr_pct": 0.0,
+          "cost_reduction_cpu_only_pct": 92.0,
+          "cost_reduction_hybrid_gpu_pct": 100.0
+        }
+      ]
+    }
+  },
+  "guardrail": {
+    "dataset": {
+      "n_train": 816,
+      "n_calib": 152,
+      "n_test": 139,
+      "dedup_cosine_threshold": 0.9,
+      "dropped_calib_near_dups": 120,
+      "dropped_test_near_dups": 133,
+      "max_cross_split_cosine_calib": 0.8988,
+      "max_cross_split_cosine_test": 0.897
+    },
+    "backend": "onnx_int8_hybrid",
+    "onnx_int8_size_kb": 8.06,
+    "ort_verified": true,
+    "metrics": {
+      "roc_auc": 1.0,
+      "f1": 1.0,
+      "precision": 1.0,
+      "direct_injection_recall": 1.0,
+      "indirect_injection_recall": 1.0,
+      "combined_injection_recall": 1.0,
+      "benign_block_fpr": 0.0
+    },
+    "conformal_triage": {
+      "alpha_fn": 0.02,
+      "alpha_fp": 0.02,
+      "t_low": 0.40335,
+      "t_high": 0.40335,
+      "uncertain_band_width": 0.0,
+      "n_calib_negative": 83,
+      "n_calib_positive": 69,
+      "backend": "onnx_int8_hybrid",
+      "onnx_temperature": 0.8,
+      "test_validation": {
+        "binary_2way_fn_rate": 0.0,
+        "binary_2way_fp_rate": 0.0,
+        "conformal_fn_rate": 0.0,
+        "conformal_fp_rate": 0.0,
+        "fn_count": 0,
+        "fp_count": 0,
+        "n_positive": 62,
+        "n_negative": 77,
+        "uncertain_rate": 0.0,
+        "direct_automation_rate": 1.0
+      },
+      "generated_at": "2026-12-31T07:52:56.862698+00:00"
+    }
+  },
+  "latency_benchmark": {
+    "n_iterations": 180,
+    "sla_target_p95_ms": 30.0,
+    "sla_passed": true,
+    "guardrail_p50_ms": 1.861,
+    "guardrail_p95_ms": 5.313,
+    "router_p50_ms": 1.861,
+    "router_p95_ms": 3.448,
+    "full_control_plane_p50_ms": 4.636,
+    "full_control_plane_p95_ms": 9.174,
+    "full_control_plane_p99_ms": 11.223,
+    "guardrail_backend": "onnx_int8_hybrid",
+    "router_backend": "onnx_int8_mlp"
+  },
+  "gates": {
+    "control_plane_p95_under_30ms": true,
+    "guardrail_recall_ge_98pct": true,
+    "guardrail_benign_fpr_lt_2pct": true,
+    "router_conformal_fn_controlled": true,
+    "pareto_cost_reduction_ge_50pct": true
+  }
+}

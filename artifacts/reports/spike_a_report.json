@@ -1,0 +1,86 @@
+{
+  "benchmark": "spike_a_token_trimmer",
+  "generated_at": "2026-12-31T07:52:43.985280+00:00",
+  "data_source": "real_held_out_eval",
+  "real_datasets_loaded": {
+    "querylens": true,
+    "securedoc_ai": true
+  },
+  "datasets": {
+    "querylens": {
+      "dataset": "QueryLens (Text-to-SQL)",
+      "num_prompts": 40,
+      "avg_latency_ms": 1.543,
+      "p50_latency_ms": 1.514,
+      "p95_latency_ms": 2.065,
+      "max_latency_ms": 2.244,
+      "total_original_tokens": 134903,
+      "total_optimized_tokens": 65076,
+      "total_tokens_saved": 69827,
+      "avg_tokens_saved_pct": 51.76,
+      "baseline_prefix_hit_rate_pct": 0.0,
+      "kv_prefix_alignment_hit_rate_pct": 97.5,
+      "avg_kv_discount_on_hit_pct": 17.18,
+      "protected_token_preservation_rate_pct": 100.0,
+      "domain_ground_truth_preservation_rate_pct": 100.0,
+      "avg_tools_before": 10.0,
+      "avg_tools_after": 5.0,
+      "tabular_arrays_compacted": 80,
+      "null_fields_stripped": 1880,
+      "same_model_cost_saved_pct": 53.36
+    },
+    "securedoc_ai": {
+      "dataset": "SecureDoc-AI (Vietnamese Legal RAG)",
+      "num_prompts": 50,
+      "avg_latency_ms": 2.252,
+      "p50_latency_ms": 2.33,
+      "p95_latency_ms": 3.303,
+      "max_latency_ms": 3.755,
+      "total_original_tokens": 173335,
+      "total_optimized_tokens": 123331,
+      "total_tokens_saved": 50004,
+      "avg_tokens_saved_pct": 28.85,
+      "baseline_prefix_hit_rate_pct": 0.0,
+      "kv_prefix_alignment_hit_rate_pct": 98.0,
+      "avg_kv_discount_on_hit_pct": 5.94,
+      "protected_token_preservation_rate_pct": 100.0,
+      "domain_ground_truth_preservation_rate_pct": 100.0,
+      "avg_tools_before": 8.0,
+      "avg_tools_after": 5.0,
+      "tabular_arrays_compacted": 50,
+      "null_fields_stripped": 1300,
+      "same_model_cost_saved_pct": 32.83
+    }
+  },
+  "semantic_cache": {
+    "l1_hit_rate_pct": 100.0,
+    "l2_paraphrase_hit_rate_pct": 100.0,
+    "false_positive_rate_pct": 0.0,
+    "pii_isolation_pass": true,
+    "avg_latency_ms": 0.446,
+    "p95_latency_ms": 1.199
+  },
+  "overall": {
+    "total_prompts": 90,
+    "avg_latency_ms": 1.937,
+    "p50_latency_ms": 1.767,
+    "p95_latency_ms": 3.221,
+    "max_latency_ms": 3.755,
+    "total_original_tokens": 308238,
+    "total_optimized_tokens": 188407,
+    "total_tokens_saved": 119831,
+    "avg_tokens_saved_pct": 38.88,
+    "kv_prefix_alignment_hit_rate_pct": 97.78,
+    "protected_token_preservation_rate_pct": 100.0,
+    "domain_ground_truth_preservation_rate_pct": 100.0,
+    "same_model_cost_saved_pct": 41.95
+  },
+  "pass_gates": {
+    "p95_latency_under_5ms": true,
+    "protected_tokens_100pct": true,
+    "domain_ground_truth_100pct": true,
+    "kv_prefix_hit_rate_ge_90pct": true,
+    "input_tokens_saved_ge_20pct": true,
+    "semantic_cache_pii_isolated": true
+  }
+}

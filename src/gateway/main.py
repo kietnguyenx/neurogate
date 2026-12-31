@@ -1,17 +1,111 @@
-"""FastAPI Entrypoint for NeuroGate — ML-Routed, Token-Optimized & Speculative AI Gateway."""
+"""FastAPI Entrypoint for NeuroGate — ML-Routed, Token-Optimized & Speculative AI Gateway.
+
+Universal Compatibility:
+  - OpenAI API:     GET /v1/models, POST /v1/chat/completions (sync + SSE streaming + tools + JSON)
+  - Anthropic API:  POST /v1/messages (sync + SSE streaming for drop-in Claude Code compatibility)
+  - Control Plane:  GET /health, GET /api/metrics, GET /api/audit, GET /api/benchmarks,
+                    POST /api/config, POST /api/playground/analyze, WS /ws/telemetry
+"""
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import json
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src import __version__
+from src.config import Settings, get_settings
+from src.control_plane.pipeline import ControlPlanePipeline
+from src.control_plane.schemas import (
+    ChatCompletionRequest,
+    PipelineResult,
+    PlaygroundAnalyzeRequest,
+    RuntimeConfigUpdate,
+)
+from src.gateway.anthropic_adapter import (
+    anthropic_to_openai_request,
+    openai_sse_to_anthropic_sse,
+    openai_to_anthropic_response,
+)
+from src.serving.providers import MockProvider, UpstreamDispatcher
+from src.serving.shadow_eval import AsyncShadowEvaluator
+from src.serving.specserve import SpecServeClient
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+# ---------------------------------------------------------------------------
+# Runtime Container & Lifecycle Management
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class GatewayRuntime:
+    settings: Settings
+    pipeline: ControlPlanePipeline
+    specserve: SpecServeClient
+    dispatcher: UpstreamDispatcher
+    shadow_eval: AsyncShadowEvaluator
+
+
+def _build_runtime(settings: Settings | None = None) -> GatewayRuntime:
+    cfg = settings or get_settings()
+    pipeline = ControlPlanePipeline(settings=cfg)
+    specserve = SpecServeClient(
+        base_url=cfg.specserve_url,
+        enabled=cfg.specserve_enabled,
+    )
+    dispatcher = UpstreamDispatcher(
+        settings=cfg,
+        specserve_client=specserve,
+        hedge_timeout_sec=cfg.hedge_timeout_sec,
+    )
+    shadow_eval = AsyncShadowEvaluator(
+        dispatcher=dispatcher,
+        telemetry_store=pipeline.telemetry,
+        sample_rate=cfg.shadow_sample_rate,
+        shadow_provider="mock_frontier",
+        shadow_model=cfg.shadow_candidate_model,
+    )
+    return GatewayRuntime(
+        settings=cfg,
+        pipeline=pipeline,
+        specserve=specserve,
+        dispatcher=dispatcher,
+        shadow_eval=shadow_eval,
+    )
+
+
+def get_runtime(app_instance: FastAPI | None = None) -> GatewayRuntime:
+    target = app_instance or app
+    rt = getattr(target.state, "runtime", None)
+    if rt is None:
+        rt = _build_runtime()
+        target.state.runtime = rt
+    return rt
+
+
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+    rt = get_runtime(app_instance)
+    if rt.settings.specserve_enabled:
+        await rt.specserve.is_available(force_refresh=True)
+    try:
+        yield
+    finally:
+        await rt.shadow_eval.drain(timeout=3.0)
+        await rt.dispatcher.aclose()
+        await rt.specserve.aclose()
+
 
 app = FastAPI(
     title="NeuroGate AI Gateway",
@@ -21,10 +115,173 @@ app = FastAPI(
         "split-conformal triage, and speculative local inference."
     ),
     version=__version__,
+    lifespan=lifespan,
 )
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ---------------------------------------------------------------------------
+# PII Rehydration & Telemetry Header Helpers
+# ---------------------------------------------------------------------------
+
+
+class _StreamPIIRehydrator:
+    """Zero-overhead streaming rehydrator handling placeholders split across SSE chunks."""
+
+    def __init__(self, pipeline: ControlPlanePipeline, pii_map: dict[str, str]) -> None:
+        self._pipeline = pipeline
+        self._pii_map = pii_map
+        self._buf = ""
+
+    def feed(self, chunk: str) -> str:
+        if not self._pii_map or not chunk:
+            return chunk
+        text = self._buf + chunk
+        self._buf = ""
+        # Hold back a trailing partial "[PII..." bracket if not yet closed
+        last_open = text.rfind("[")
+        if last_open != -1 and "]" not in text[last_open:]:
+            tail = text[last_open:]
+            if len(tail) <= 24 and ("[PII".startswith(tail) or tail.startswith("[PII")):
+                self._buf = tail
+                text = text[:last_open]
+        return self._pipeline.rehydrate_text(text, self._pii_map)
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        rem = self._pipeline.rehydrate_text(self._buf, self._pii_map)
+        self._buf = ""
+        return rem
+
+
+def _rehydrate_completion_payload(
+    payload: dict[str, Any],
+    pipeline: ControlPlanePipeline,
+    pii_map: dict[str, str],
+) -> dict[str, Any]:
+    if not pii_map:
+        return payload
+    out = copy.deepcopy(payload)
+    for choice in out.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        msg = choice.get("message")
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("content"), str):
+            msg["content"] = pipeline.rehydrate_text(msg["content"], pii_map)
+        for tc in msg.get("tool_calls") or []:
+            if isinstance(tc, dict):
+                fn = tc.get("function")
+                if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                    fn["arguments"] = pipeline.rehydrate_text(fn["arguments"], pii_map)
+    return out
+
+
+def _apply_pii_placeholders_for_cache(
+    messages: list[dict[str, Any]],
+    pii_map: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Mirror Station 1 placeholder substitution so cache keys match redacted lookup keys."""
+    if not pii_map:
+        return messages
+    cloned = copy.deepcopy(messages)
+    for msg in cloned:
+        content = msg.get("content")
+        if isinstance(content, str):
+            for placeholder, original in pii_map.items():
+                if original:
+                    content = content.replace(original, placeholder)
+            msg["content"] = content
+    return cloned
+
+
+def _extract_assistant_text(completion: dict[str, Any]) -> str:
+    choices = completion.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    msg = choices[0].get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if msg.get("tool_calls"):
+        return json.dumps(msg["tool_calls"], ensure_ascii=False)
+    return ""
+
+
+def _build_neurogate_headers(result: PipelineResult, provider_override: str | None = None) -> dict[str, str]:
+    route = result.route
+    opt = result.optimization
+    return {
+        "X-NeuroGate-Request-Id": result.request_id,
+        "X-NeuroGate-Route": route.tier if route else "blocked",
+        "X-NeuroGate-Provider": provider_override or (route.selected_provider if route else "guardrail"),
+        "X-NeuroGate-Model": route.selected_model if route else "blocked",
+        "X-NeuroGate-Tokens-Saved": str(opt.tokens_saved if opt else 0),
+        "X-NeuroGate-Control-Ms": f"{result.total_control_ms:.3f}",
+        "X-NeuroGate-Cache-Hit": "true" if result.cache_hit else "false",
+        "X-NeuroGate-Prefix-Aligned": "true" if (opt and opt.prefix_aligned) else "false",
+        "X-NeuroGate-Guardrail": result.guardrail.action,
+    }
+
+
+async def _stream_cached_openai_completion(
+    completion: dict[str, Any],
+) -> AsyncIterator[str]:
+    """Emit a cached OpenAI completion as a valid OpenAI SSE stream."""
+    cid = completion.get("id", "chatcmpl-cache")
+    created = completion.get("created", int(time.time()))
+    model = completion.get("model", "semantic-cache")
+    choice = (completion.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    finish_reason = choice.get("finish_reason") or "stop"
+
+    role_chunk = {
+        "id": cid,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+    }
+    yield f"data: {json.dumps(role_chunk, ensure_ascii=False)}\n\n"
+
+    content = msg.get("content")
+    if isinstance(content, str) and content:
+        delta_chunk = {
+            "id": cid,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+        }
+        yield f"data: {json.dumps(delta_chunk, ensure_ascii=False)}\n\n"
+
+    stop_chunk = {
+        "id": cid,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+    yield f"data: {json.dumps(stop_chunk, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+def _load_json_report(path: Path) -> dict[str, Any] | None:
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Dashboard UI & Health
+# ---------------------------------------------------------------------------
 
 
 @app.get("/", include_in_schema=False)
@@ -36,17 +293,691 @@ def serve_dashboard() -> FileResponse:
 
 
 @app.get("/health")
-def health() -> dict[str, Any]:
+async def health() -> dict[str, Any]:
+    rt = get_runtime()
+    spec_ok = await rt.specserve.is_available() if rt.settings.specserve_enabled else False
+    station_details = rt.pipeline.get_station_details(specserve_available=spec_ok)
+    stations_map = {item["key"]: item["status"] for item in station_details}
     return {
         "status": "ready",
         "service": "neurogate-gateway",
         "version": __version__,
-        "stations": {
-            "guardrail": "pending_phase_2",
-            "cache_aligner": "pending_phase_1",
-            "context_optimizer": "pending_phase_1",
-            "ml_router_conformal": "calibrated_core_ready",
-            "specserve_local": "pending_phase_3",
-            "shadow_eval": "pending_phase_3",
+        "deployment_profile": rt.settings.deployment_profile,
+        "specserve_available": spec_ok,
+        "has_live_cloud_keys": rt.settings.has_live_cloud_keys(),
+        "stations": stations_map,
+        "station_details": station_details,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Universal OpenAI-Compatible Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/v1/models")
+def list_models() -> dict[str, Any]:
+    rt = get_runtime()
+    created = int(time.time())
+    model_specs = [
+        ("neurogate-auto", "neurogate", "auto_router"),
+        ("local-specserve", "neurogate-local", "local"),
+        (rt.settings.specserve_model, "neurogate-local", "local"),
+        (rt.settings.cheap_cloud_model, "neurogate-cheap", "cheap_cloud"),
+        ("gpt-4o-mini", "openai", "cheap_cloud"),
+        (rt.settings.frontier_cloud_model, "neurogate-frontier", "frontier_cloud"),
+        ("gemini-2.5-pro", "google", "frontier_cloud"),
+        ("claude-sonnet-4-5", "anthropic", "frontier_cloud"),
+        ("mock/demo", "neurogate-demo", "mock"),
+        ("mock/neurogate-local", "neurogate-demo", "mock"),
+        ("mock/neurogate-frontier", "neurogate-demo", "mock"),
+    ]
+    seen: set[str] = set()
+    data: list[dict[str, Any]] = []
+    for mid, owner, tier in model_specs:
+        if mid in seen:
+            continue
+        seen.add(mid)
+        data.append(
+            {
+                "id": mid,
+                "object": "model",
+                "created": created,
+                "owned_by": owner,
+                "tier": tier,
+            }
+        )
+    return {"object": "list", "data": data}
+
+
+@app.post("/v1/chat/completions")
+async def chat_completions(
+    req: ChatCompletionRequest,
+    raw_request: Request,
+) -> Any:
+    rt = get_runtime()
+    headers_dict = dict(raw_request.headers)
+    raw_messages = [m.model_dump(exclude_none=True) for m in req.messages]
+
+    pipeline_res = rt.pipeline.process(
+        req,
+        endpoint="/v1/chat/completions",
+        dry_run=False,
+        headers=headers_dict,
+    )
+    ng_headers = _build_neurogate_headers(pipeline_res)
+
+    # 1. Station 1 Block
+    if pipeline_res.blocked:
+        rt.pipeline.record_audit(
+            pipeline_res,
+            endpoint="/v1/chat/completions",
+            model_requested=req.model,
+            upstream_ms=0.0,
+        )
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": {
+                    "message": pipeline_res.block_reason or "Request blocked by NeuroGate Guardrail.",
+                    "type": "neurogate_guardrail_blocked",
+                    "code": "prompt_injection_blocked",
+                    "details": pipeline_res.guardrail.model_dump(),
+                }
+            },
+            headers=ng_headers,
+        )
+
+    # 2. Station 2 Semantic Cache Hit
+    if pipeline_res.cache_hit and pipeline_res.cached_response is not None:
+        rehydrated = _rehydrate_completion_payload(
+            pipeline_res.cached_response, rt.pipeline, pipeline_res.guardrail.pii_map
+        )
+        rt.pipeline.record_audit(
+            pipeline_res,
+            endpoint="/v1/chat/completions",
+            model_requested=req.model,
+            upstream_ms=0.0,
+            actual_cost_usd=0.0,
+        )
+        if req.stream:
+            return StreamingResponse(
+                _stream_cached_openai_completion(rehydrated),
+                media_type="text/event-stream",
+                headers={**ng_headers, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        return JSONResponse(content=rehydrated, headers=ng_headers)
+
+    assert pipeline_res.route is not None
+    selected_provider = pipeline_res.route.selected_provider
+    selected_model = pipeline_res.route.selected_model
+    pii_map = pipeline_res.guardrail.pii_map
+
+    # 3. Streaming Dispatch (SSE)
+    if req.stream:
+        t_up = time.perf_counter()
+        try:
+            meta, sse_iter = await rt.dispatcher.chat_completion_stream(
+                request_payload=pipeline_res.modified_request,
+                provider=selected_provider,
+                model=selected_model,
+            )
+        except Exception as exc:
+            err_ms = (time.perf_counter() - t_up) * 1000.0
+            rt.pipeline.record_upstream_outcome(
+                selected_provider,
+                success=False,
+                latency_ms=err_ms,
+                status_code=502,
+                error=str(exc),
+            )
+            # Graceful fallback to deterministic mock so local demos never crash on bad keys
+            meta, sse_iter = await rt.dispatcher.chat_completion_stream(
+                request_payload=pipeline_res.modified_request,
+                provider="mock_local",
+                model="mock/neurogate-local",
+            )
+
+        stream_headers = _build_neurogate_headers(pipeline_res, provider_override=meta.provider)
+        stream_headers["Cache-Control"] = "no-cache"
+        stream_headers["X-Accel-Buffering"] = "no"
+
+        async def _stream_with_telemetry() -> AsyncIterator[str]:
+            rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map)
+            collected_text: list[str] = []
+            success = True
+            err_msg: str | None = None
+            try:
+                async for sse_line in sse_iter:
+                    if sse_line.strip() == "data: [DONE]":
+                        flushed = rehydrator.flush()
+                        if flushed:
+                            collected_text.append(flushed)
+                            flush_chunk = {
+                                "id": f"chatcmpl-{pipeline_res.request_id}",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": meta.model,
+                                "choices": [{"index": 0, "delta": {"content": flushed}, "finish_reason": None}],
+                            }
+                            yield f"data: {json.dumps(flush_chunk, ensure_ascii=False)}\n\n"
+                        yield "data: [DONE]\n\n"
+                        continue
+
+                    if sse_line.startswith("data:"):
+                        raw_json = sse_line[5:].strip()
+                        try:
+                            chunk_obj = json.loads(raw_json)
+                            choices = chunk_obj.get("choices") or []
+                            if choices and isinstance(choices[0], dict):
+                                delta = choices[0].get("delta") or {}
+                                content_delta = delta.get("content")
+                                if isinstance(content_delta, str) and content_delta:
+                                    rehydrated_delta = rehydrator.feed(content_delta)
+                                    delta["content"] = rehydrated_delta
+                                    collected_text.append(rehydrated_delta)
+                                    sse_line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
+                        except json.JSONDecodeError:
+                            pass
+                    yield sse_line
+            except Exception as exc:
+                success = False
+                err_msg = str(exc)
+                raise
+            finally:
+                up_ms = (time.perf_counter() - t_up) * 1000.0
+                rt.pipeline.record_upstream_outcome(
+                    selected_provider,
+                    success=success,
+                    latency_ms=up_ms,
+                    status_code=200 if success else 502,
+                    error=err_msg,
+                )
+                rt.pipeline.record_audit(
+                    pipeline_res,
+                    endpoint="/v1/chat/completions",
+                    model_requested=req.model,
+                    upstream_ms=up_ms,
+                )
+                if success:
+                    rt.shadow_eval.schedule(
+                        request_id=pipeline_res.request_id,
+                        request_payload=pipeline_res.modified_request,
+                        primary_text="".join(collected_text),
+                        primary_model=meta.model,
+                        primary_latency_ms=up_ms,
+                    )
+
+        return StreamingResponse(
+            _stream_with_telemetry(),
+            media_type="text/event-stream",
+            headers=stream_headers,
+        )
+
+    # 4. Non-Streaming Dispatch
+    t_up = time.perf_counter()
+    try:
+        dispatch_res = await rt.dispatcher.chat_completion(
+            request_payload=pipeline_res.modified_request,
+            provider=selected_provider,
+            model=selected_model,
+        )
+        rt.pipeline.record_upstream_outcome(
+            selected_provider,
+            success=True,
+            latency_ms=dispatch_res.latency_ms,
+            status_code=dispatch_res.status_code,
+        )
+    except Exception as exc:
+        err_ms = (time.perf_counter() - t_up) * 1000.0
+        status_code = getattr(getattr(exc, "response", None), "status_code", 502)
+        rt.pipeline.record_upstream_outcome(
+            selected_provider,
+            success=False,
+            latency_ms=err_ms,
+            status_code=int(status_code),
+            error=str(exc),
+        )
+        # Fallback to backup mock tier so gateway stays resilient on upstream outages
+        dispatch_res = await rt.dispatcher.chat_completion(
+            request_payload=pipeline_res.modified_request,
+            provider="mock_local",
+            model="mock/neurogate-local",
+        )
+
+    # Cache pre-rehydration payload (zero raw PII stored in SemanticCache)
+    cache_messages = _apply_pii_placeholders_for_cache(raw_messages, pii_map)
+    rt.pipeline.cache_response(
+        messages=cache_messages,
+        response=dispatch_res.payload,
+        model=req.model,
+        tools=req.tools,
+        response_format=req.response_format,
+        pii_map=pii_map,
+        temperature=req.temperature,
+        headers=headers_dict,
+    )
+
+    rehydrated_payload = _rehydrate_completion_payload(
+        dispatch_res.payload, rt.pipeline, pii_map
+    )
+
+    rt.pipeline.record_audit(
+        pipeline_res,
+        endpoint="/v1/chat/completions",
+        model_requested=req.model,
+        upstream_ms=dispatch_res.latency_ms,
+    )
+
+    rt.shadow_eval.schedule(
+        request_id=pipeline_res.request_id,
+        request_payload=pipeline_res.modified_request,
+        primary_text=_extract_assistant_text(dispatch_res.payload),
+        primary_model=dispatch_res.model,
+        primary_latency_ms=dispatch_res.latency_ms,
+    )
+
+    final_headers = _build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider)
+    return JSONResponse(content=rehydrated_payload, headers=final_headers)
+
+
+# ---------------------------------------------------------------------------
+# Universal Anthropic Messages Adapter (`/v1/messages`)
+# ---------------------------------------------------------------------------
+
+
+@app.post("/v1/messages")
+async def anthropic_messages(raw_request: Request) -> Any:
+    rt = get_runtime()
+    try:
+        anth_payload = await raw_request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON body: {exc}") from exc
+
+    if not isinstance(anth_payload, dict) or not anth_payload.get("messages"):
+        raise HTTPException(status_code=422, detail="Anthropic payload requires non-empty 'messages'.")
+
+    requested_model = str(anth_payload.get("model") or "claude-sonnet-4-5")
+    is_stream = bool(anth_payload.get("stream", False))
+    headers_dict = dict(raw_request.headers)
+
+    openai_req = anthropic_to_openai_request(anth_payload)
+    raw_messages = copy.deepcopy(openai_req["messages"])
+
+    pipeline_res = rt.pipeline.process(
+        openai_req,
+        endpoint="/v1/messages",
+        dry_run=False,
+        headers=headers_dict,
+    )
+    ng_headers = _build_neurogate_headers(pipeline_res)
+
+    if pipeline_res.blocked:
+        rt.pipeline.record_audit(
+            pipeline_res,
+            endpoint="/v1/messages",
+            model_requested=requested_model,
+            upstream_ms=0.0,
+        )
+        return JSONResponse(
+            status_code=403,
+            content={
+                "type": "error",
+                "error": {
+                    "type": "permission_error",
+                    "message": pipeline_res.block_reason or "Request blocked by NeuroGate Guardrail.",
+                    "code": "prompt_injection_blocked",
+                    "details": pipeline_res.guardrail.model_dump(),
+                },
+            },
+            headers=ng_headers,
+        )
+
+    pii_map = pipeline_res.guardrail.pii_map
+
+    if pipeline_res.cache_hit and pipeline_res.cached_response is not None:
+        rehydrated = _rehydrate_completion_payload(
+            pipeline_res.cached_response, rt.pipeline, pii_map
+        )
+        rt.pipeline.record_audit(
+            pipeline_res,
+            endpoint="/v1/messages",
+            model_requested=requested_model,
+            upstream_ms=0.0,
+            actual_cost_usd=0.0,
+        )
+        if is_stream:
+            anth_sse = openai_sse_to_anthropic_sse(
+                _stream_cached_openai_completion(rehydrated),
+                model=requested_model,
+                input_tokens=pipeline_res.optimization.original_tokens if pipeline_res.optimization else 0,
+            )
+            return StreamingResponse(
+                anth_sse,
+                media_type="text/event-stream",
+                headers={**ng_headers, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+        return JSONResponse(
+            content=openai_to_anthropic_response(rehydrated, requested_model=requested_model),
+            headers=ng_headers,
+        )
+
+    assert pipeline_res.route is not None
+    selected_provider = pipeline_res.route.selected_provider
+    selected_model = pipeline_res.route.selected_model
+    input_tokens = pipeline_res.optimization.optimized_tokens if pipeline_res.optimization else 0
+
+    if is_stream:
+        t_up = time.perf_counter()
+        try:
+            meta, openai_sse = await rt.dispatcher.chat_completion_stream(
+                request_payload=pipeline_res.modified_request,
+                provider=selected_provider,
+                model=selected_model,
+            )
+        except Exception as exc:
+            err_ms = (time.perf_counter() - t_up) * 1000.0
+            rt.pipeline.record_upstream_outcome(
+                selected_provider, success=False, latency_ms=err_ms, status_code=502, error=str(exc)
+            )
+            meta, openai_sse = await rt.dispatcher.chat_completion_stream(
+                request_payload=pipeline_res.modified_request,
+                provider="mock_local",
+                model="mock/neurogate-local",
+            )
+
+        anth_rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map) if pii_map else None
+        anth_stream = openai_sse_to_anthropic_sse(
+            openai_sse,
+            model=requested_model,
+            input_tokens=input_tokens,
+            rehydrate_fn=anth_rehydrator.feed if anth_rehydrator else None,
+            rehydrate_flush_fn=anth_rehydrator.flush if anth_rehydrator else None,
+        )
+
+        async def _anth_stream_with_telemetry() -> AsyncIterator[str]:
+            collected: list[str] = []
+            success = True
+            err_msg: str | None = None
+            try:
+                async for ev in anth_stream:
+                    for line in ev.splitlines():
+                        if line.startswith("data:"):
+                            try:
+                                payload = json.loads(line[5:].strip())
+                                if payload.get("type") == "content_block_delta":
+                                    delta = payload.get("delta") or {}
+                                    if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                                        collected.append(delta["text"])
+                                    elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                                        collected.append(delta["partial_json"])
+                            except json.JSONDecodeError:
+                                pass
+                    yield ev
+            except Exception as exc:
+                success = False
+                err_msg = str(exc)
+                raise
+            finally:
+                up_ms = (time.perf_counter() - t_up) * 1000.0
+                rt.pipeline.record_upstream_outcome(
+                    selected_provider,
+                    success=success,
+                    latency_ms=up_ms,
+                    status_code=200 if success else 502,
+                    error=err_msg,
+                )
+                rt.pipeline.record_audit(
+                    pipeline_res,
+                    endpoint="/v1/messages",
+                    model_requested=requested_model,
+                    upstream_ms=up_ms,
+                )
+                if success:
+                    rt.shadow_eval.schedule(
+                        request_id=pipeline_res.request_id,
+                        request_payload=pipeline_res.modified_request,
+                        primary_text="".join(collected),
+                        primary_model=meta.model,
+                        primary_latency_ms=up_ms,
+                    )
+
+        stream_headers = _build_neurogate_headers(pipeline_res, provider_override=meta.provider)
+        stream_headers["Cache-Control"] = "no-cache"
+        stream_headers["X-Accel-Buffering"] = "no"
+        return StreamingResponse(
+            _anth_stream_with_telemetry(),
+            media_type="text/event-stream",
+            headers=stream_headers,
+        )
+
+    t_up = time.perf_counter()
+    try:
+        dispatch_res = await rt.dispatcher.chat_completion(
+            request_payload=pipeline_res.modified_request,
+            provider=selected_provider,
+            model=selected_model,
+        )
+        rt.pipeline.record_upstream_outcome(
+            selected_provider,
+            success=True,
+            latency_ms=dispatch_res.latency_ms,
+            status_code=dispatch_res.status_code,
+        )
+    except Exception as exc:
+        err_ms = (time.perf_counter() - t_up) * 1000.0
+        rt.pipeline.record_upstream_outcome(
+            selected_provider, success=False, latency_ms=err_ms, status_code=502, error=str(exc)
+        )
+        dispatch_res = await rt.dispatcher.chat_completion(
+            request_payload=pipeline_res.modified_request,
+            provider="mock_local",
+            model="mock/neurogate-local",
+        )
+
+    cache_messages = _apply_pii_placeholders_for_cache(raw_messages, pii_map)
+    rt.pipeline.cache_response(
+        messages=cache_messages,
+        response=dispatch_res.payload,
+        model=requested_model,
+        tools=openai_req.get("tools"),
+        pii_map=pii_map,
+        temperature=openai_req.get("temperature"),
+        headers=headers_dict,
+    )
+
+    rehydrated = _rehydrate_completion_payload(dispatch_res.payload, rt.pipeline, pii_map)
+    anth_response = openai_to_anthropic_response(rehydrated, requested_model=requested_model)
+
+    rt.pipeline.record_audit(
+        pipeline_res,
+        endpoint="/v1/messages",
+        model_requested=requested_model,
+        upstream_ms=dispatch_res.latency_ms,
+    )
+    rt.shadow_eval.schedule(
+        request_id=pipeline_res.request_id,
+        request_payload=pipeline_res.modified_request,
+        primary_text=_extract_assistant_text(dispatch_res.payload),
+        primary_model=dispatch_res.model,
+        primary_latency_ms=dispatch_res.latency_ms,
+    )
+
+    final_headers = _build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider)
+    return JSONResponse(content=anth_response, headers=final_headers)
+
+
+# ---------------------------------------------------------------------------
+# Control Plane Dashboard API (`/api/*` + `WS /ws/telemetry`)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/metrics")
+async def get_metrics() -> dict[str, Any]:
+    rt = get_runtime()
+    spec_ok = await rt.specserve.is_available() if rt.settings.specserve_enabled else False
+    return {
+        "kpis": rt.pipeline.telemetry.get_kpis(),
+        "budget": rt.pipeline.telemetry.get_budget_status(rt.settings.daily_budget_usd),
+        "config": rt.pipeline.get_config_state(),
+        "stations": rt.pipeline.get_station_details(specserve_available=spec_ok),
+        "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
+        "shadow_eval": rt.shadow_eval.get_summary(),
+        "specserve": rt.specserve.get_status(),
+    }
+
+
+@app.get("/api/audit")
+def get_audit(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+    rt = get_runtime()
+    records = rt.pipeline.telemetry.get_recent_audit(limit=limit)
+    return {
+        "count": len(records),
+        "records": records,
+    }
+
+
+@app.get("/api/benchmarks")
+def get_benchmarks() -> dict[str, Any]:
+    rt = get_runtime()
+    reports_dir = rt.settings.reports_dir
+    spike_a = _load_json_report(reports_dir / "spike_a_report.json")
+    ml_bench = _load_json_report(reports_dir / "ml_control_plane_benchmark.json")
+    spike_b = _load_json_report(reports_dir / "spike_b_report.json")
+    return {
+        "available": {
+            "spike_a": spike_a is not None,
+            "ml_control_plane": ml_bench is not None,
+            "spike_b": spike_b is not None,
+        },
+        "spike_a": spike_a,
+        "ml_control_plane": ml_bench,
+        "spike_b": spike_b,
+    }
+
+
+@app.post("/api/config")
+def update_config(patch: RuntimeConfigUpdate) -> dict[str, Any]:
+    rt = get_runtime()
+    updated = rt.pipeline.update_config(patch)
+    if patch.shadow_sample_rate is not None:
+        rt.shadow_eval.sample_rate = float(updated["shadow_sample_rate"])
+    return {
+        "status": "updated",
+        "config": updated,
+    }
+
+
+@app.post("/api/playground/analyze")
+def playground_analyze(req: PlaygroundAnalyzeRequest) -> dict[str, Any]:
+    rt = get_runtime()
+    messages: list[dict[str, Any]] = []
+    if req.system_prompt and req.system_prompt.strip():
+        messages.append({"role": "system", "content": req.system_prompt})
+    if req.context and req.context.strip():
+        messages.append({"role": "tool", "tool_call_id": "playground_context", "content": req.context})
+    messages.append({"role": "user", "content": req.user_prompt})
+
+    overrides: dict[str, Any] = {}
+    if req.output_policy is not None:
+        overrides["output_policy"] = req.output_policy
+    if req.cost_quality_bias is not None:
+        overrides["cost_quality_bias"] = req.cost_quality_bias
+    if req.pii_redaction_enabled is not None:
+        overrides["pii_redaction_enabled"] = req.pii_redaction_enabled
+
+    openai_payload: dict[str, Any] = {
+        "model": "neurogate-auto",
+        "messages": messages,
+    }
+    if req.tools:
+        openai_payload["tools"] = req.tools
+
+    result = rt.pipeline.process(
+        openai_payload,
+        endpoint="/api/playground/analyze",
+        dry_run=True,
+        extra_context="",
+        overrides=overrides,
+    )
+
+    opt = result.optimization
+    route = result.route
+    cost_usd = route.estimated_cost_usd if route else 0.0
+    baseline_usd = route.baseline_cost_usd if route else 0.0
+    cost_saved_usd = max(0.0, baseline_usd - cost_usd)
+    cost_saved_pct = round((cost_saved_usd / baseline_usd) * 100.0, 2) if baseline_usd > 0 else 0.0
+
+    conformal_bounds = rt.pipeline.get_conformal_bounds(
+        cost_quality_bias=req.cost_quality_bias
+    )
+
+    return {
+        "request_id": result.request_id,
+        "blocked": result.blocked,
+        "block_reason": result.block_reason,
+        "cache_hit": result.cache_hit,
+        "total_control_ms": result.total_control_ms,
+        "guardrail": result.guardrail.model_dump(),
+        "route": route.model_dump() if route else None,
+        "conformal_bounds": conformal_bounds,
+        "optimization": opt.model_dump() if opt else None,
+        "original_messages": messages,
+        "optimized_messages": opt.messages if opt else messages,
+        "modified_request": result.modified_request,
+        "traces": [t.model_dump() for t in result.traces],
+        "estimated_savings": {
+            "tokens_saved": opt.tokens_saved if opt else 0,
+            "compression_pct": round(opt.compression_ratio * 100.0, 2) if opt else 0.0,
+            "cost_usd": round(cost_usd, 8),
+            "baseline_cost_usd": round(baseline_usd, 8),
+            "cost_saved_usd": round(cost_saved_usd, 8),
+            "cost_saved_pct": cost_saved_pct,
         },
     }
+
+
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry(websocket: WebSocket) -> None:
+    rt = get_runtime()
+    await websocket.accept()
+    queue = rt.pipeline.telemetry.subscribe()
+    try:
+        # Initial snapshot frame
+        await websocket.send_json(
+            {
+                "type": "snapshot",
+                "kpis": rt.pipeline.telemetry.get_kpis(),
+                "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
+                "recent_audit": rt.pipeline.telemetry.get_recent_audit(limit=50),
+            }
+        )
+
+        async def _forward_events() -> None:
+            while True:
+                event = await queue.get()
+                await websocket.send_json(event)
+
+        async def _listen_client() -> None:
+            while True:
+                msg = await websocket.receive_text()
+                if msg.strip().lower() == "ping":
+                    await websocket.send_json({"type": "pong"})
+
+        forward_task = asyncio.create_task(_forward_events())
+        listen_task = asyncio.create_task(_listen_client())
+        done, pending = await asyncio.wait(
+            {forward_task, listen_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            exc = task.exception()
+            if exc is not None and not isinstance(exc, WebSocketDisconnect):
+                raise exc
+    except WebSocketDisconnect:
+        pass
+    finally:
+        rt.pipeline.telemetry.unsubscribe(queue)
