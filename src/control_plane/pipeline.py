@@ -75,6 +75,7 @@ class TelemetryStore:
         self._total_tokens_raw: int = 0
         self._total_tokens_opt: int = 0
         self._total_tokens_saved: int = 0
+        self._total_tokens_out: int = 0
         self._total_cost_usd: float = 0.0
         self._total_baseline_cost_usd: float = 0.0
         self._total_cost_saved_usd: float = 0.0
@@ -160,6 +161,7 @@ class TelemetryStore:
             self._total_tokens_raw += max(0, int(audit.tokens_in_raw))
             self._total_tokens_opt += max(0, int(audit.tokens_in_opt))
             self._total_tokens_saved += max(0, int(audit.tokens_saved))
+            self._total_tokens_out += max(0, int(audit.tokens_out))
 
             self._total_cost_usd += max(0.0, float(audit.cost_usd))
             self._total_baseline_cost_usd += max(0.0, float(audit.baseline_cost_usd))
@@ -241,6 +243,7 @@ class TelemetryStore:
                 "total_tokens_raw": self._total_tokens_raw,
                 "total_tokens_opt": self._total_tokens_opt,
                 "total_tokens_saved": self._total_tokens_saved,
+                "total_tokens_out": self._total_tokens_out,
                 "avg_compression_pct": avg_comp_pct,
                 "prefix_hit_rate": prefix_hit_rate,
                 "control_p50_ms": p50,
@@ -677,8 +680,11 @@ class ControlPlanePipeline:
         result: PipelineResult,
         *,
         endpoint: str = "/v1/chat/completions",
+        client_name: str = "",
         model_requested: str = "neurogate-auto",
         upstream_ms: float = 0.0,
+        tokens_out: int = 0,
+        tokens_in_actual: int | None = None,
         actual_cost_usd: float | None = None,
         shadow_drift: float | None = None,
     ) -> AuditRecord:
@@ -688,21 +694,44 @@ class ControlPlanePipeline:
 
         tokens_raw = opt.original_tokens if opt else 0
         tokens_opt = opt.optimized_tokens if opt else 0
-        tokens_saved = opt.tokens_saved if opt else 0
+        if tokens_in_actual is not None and tokens_in_actual > 0:
+            tokens_opt = int(tokens_in_actual)
+            if tokens_raw < tokens_opt:
+                tokens_raw = tokens_opt
+        tokens_saved = max(0, tokens_raw - tokens_opt) if opt else 0
+        out_tok = max(0, int(tokens_out))
         prefix_aligned = bool(opt.prefix_aligned) if opt else False
 
-        cost_usd = (
-            float(actual_cost_usd)
-            if actual_cost_usd is not None
-            else (route.estimated_cost_usd if route else 0.0)
-        )
         baseline_usd = route.baseline_cost_usd if route else 0.0
+        if actual_cost_usd is not None:
+            cost_usd = float(actual_cost_usd)
+        elif route is not None and out_tok > 0 and not result.cache_hit:
+            pricing_key = route.selected_model
+            if pricing_key.startswith("mock/"):
+                pricing_key = "local_specserve" if route.tier == "local" else route.tier
+            cached_ratio = 0.45 if prefix_aligned else 0.0
+            cost_usd = self.settings.estimate_cost_usd(
+                input_tokens=max(tokens_opt, 1),
+                output_tokens=out_tok,
+                model_or_tier=pricing_key,
+                cached_prefix_ratio=cached_ratio,
+            )
+            baseline_usd = self.settings.estimate_cost_usd(
+                input_tokens=max(tokens_raw, tokens_opt, 1),
+                output_tokens=out_tok,
+                model_or_tier=self.settings.baseline_model,
+                cached_prefix_ratio=0.0,
+            )
+        else:
+            cost_usd = route.estimated_cost_usd if route else 0.0
+
         cost_saved = max(0.0, baseline_usd - cost_usd)
 
         record = AuditRecord(
             request_id=result.request_id,
             timestamp=datetime.now(timezone.utc).isoformat(),
             endpoint=endpoint,
+            client_name=client_name,
             model_requested=model_requested,
             model_routed=(route.selected_model if route else "blocked"),
             provider=(route.selected_provider if route else "guardrail"),
@@ -711,6 +740,7 @@ class ControlPlanePipeline:
             tokens_in_raw=tokens_raw,
             tokens_in_opt=tokens_opt,
             tokens_saved=tokens_saved,
+            tokens_out=out_tok,
             cache_hit=result.cache_hit,
             prefix_aligned=prefix_aligned,
             control_ms=result.total_control_ms,

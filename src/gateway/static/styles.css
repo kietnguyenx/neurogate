@@ -555,19 +555,44 @@ body {
   }
 }
 
-/* Economy Summary Cards */
+/* Economy Summary Cards (Spend + Saved + Budget Bar) */
 .econ-hero {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 9px 12px;
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  gap: 6px;
 }
-.econ-row { display: flex; justify-content: space-between; align-items: center; }
-.econ-big { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; margin-block: 2px; }
-.econ-sub { font-size: 11px; color: var(--muted); }
+.econ-dual {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+.econ-half { display: flex; flex-direction: column; gap: 1px; min-inline-size: 0; }
+.econ-half-right { align-items: flex-end; text-align: right; }
+.econ-row { display: flex; justify-content: space-between; align-items: center; gap: 5px; }
+.econ-row-end { justify-content: flex-end; }
+.econ-big { font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+.budget-track {
+  inline-size: 100%;
+  block-size: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.budget-fill {
+  block-size: 100%;
+  inline-size: 0%;
+  border-radius: 999px;
+  background: var(--success);
+  transition: inline-size 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+.budget-fill[data-level="warn"] { background: var(--warning); }
+.budget-fill[data-level="over"] { background: var(--error); }
+.econ-sub { font-size: 10.5px; color: var(--muted); }
 .econ-mini {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -578,8 +603,8 @@ body {
   justify-content: center;
   gap: 2px;
 }
-.econ-mini strong { font-size: 14px; }
-.econ-tiny { font-size: 10.5px; color: var(--muted); }
+.econ-mini strong { font-size: 13.5px; }
+.econ-tiny { font-size: 10px; color: var(--muted); }
 
 /* 3 Silky Live Telemetry Charts */
 .telemetry-grid {

@@ -171,6 +171,13 @@ const fmtUsd = (v) => {
 };
 const fmtMs = (v) => (num(v) < 10 ? `${num(v).toFixed(2)} ms` : `${num(v).toFixed(1)} ms`);
 const fmtInt = (v) => Math.round(num(v)).toLocaleString("en-US");
+const fmtCompact = (v) => {
+  const n = Math.round(num(v));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`;
+  return String(n);
+};
 const fmtTime = (ts) => {
   if (!ts) return "—";
   const d = new Date(ts);
@@ -906,7 +913,10 @@ async function fireLiveAgentPreset(presetKey) {
   try {
     const res = await fetch("/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-NeuroGate-Client": preset.label,
+      },
       body: JSON.stringify({ model: "neurogate-auto", messages, stream: false }),
     });
     const reqId = res.headers.get("X-NeuroGate-Request-Id") || "";
@@ -1294,16 +1304,27 @@ function renderMetrics(data) {
   merged.budget.spent_today_usd = spentUsd;
   state.metrics = merged;
 
-  const dailyBudget = num(merged.budget.daily_budget_usd, 10);
+  const dailyBudget = Math.max(0.01, num(merged.budget.daily_budget_usd, 10));
+  const budgetPct = clamp((spentUsd / dailyBudget) * 100, 0, 100);
   const p95 = num(k.control_p95_ms);
 
   byId("kpiRequests").textContent = fmtInt(k.total_requests);
   byId("kpiRequestsSub").textContent = `Cache ${(num(k.cache_hit_rate) * 100).toFixed(0)}%`;
 
+  byId("kpiCostSpent").textContent = fmtUsd(spentUsd);
   byId("kpiCostSaved").textContent = fmtUsd(k.total_cost_saved_usd);
   byId("kpiCostSavedPct").textContent = `${num(k.cost_saved_pct).toFixed(1)}%`;
-  byId("kpiBudgetSub").textContent = `Spent $${spentUsd.toFixed(2)} / $${dailyBudget.toFixed(2)} budget`;
+  byId("kpiBudgetSub").textContent = `Budget $${spentUsd.toFixed(3)} / $${dailyBudget.toFixed(2)} (${budgetPct.toFixed(1)}%)`;
+  const fill = byId("kpiBudgetFill");
+  if (fill) {
+    fill.style.inlineSize = `${spentUsd > 0 ? Math.max(2, budgetPct) : 0}%`;
+    fill.dataset.level = budgetPct >= 100 ? "over" : budgetPct >= 80 ? "warn" : "ok";
+    fill.parentElement?.setAttribute("aria-valuenow", String(Math.round(budgetPct)));
+  }
 
+  const tokIn = num(k.total_tokens_opt, 0);
+  const tokOut = num(k.total_tokens_out, 0);
+  byId("kpiTokensIo").textContent = `${fmtCompact(tokIn)} / ${fmtCompact(tokOut)}`;
   byId("kpiCompressionPct").textContent = `${num(k.avg_compression_pct).toFixed(1)}%`;
   byId("kpiPrefixSub").textContent = `Prefix ${(num(k.prefix_hit_rate) * 100).toFixed(0)}%`;
 
@@ -2111,7 +2132,7 @@ function renderAudit() {
   const filtered = state.auditRecords.filter((r) => {
     if (rFilter !== "all" && r.tier !== rFilter) return false;
     if (gFilter !== "all" && r.guardrail_action !== gFilter) return false;
-    if (q && !`${r.request_id} ${r.model_routed} ${r.provider} ${r.endpoint}`.toLowerCase().includes(q)) return false;
+    if (q && !`${r.request_id} ${r.client_name || ""} ${r.model_routed} ${r.provider} ${r.endpoint}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
@@ -2126,16 +2147,23 @@ function renderAudit() {
   tbody.replaceChildren(
     ...filtered.slice(0, 150).map((r) => {
       const brand = brandForName(r.guardrail_action === "BLOCK" ? "block" : r.cache_hit ? "cache" : r.model_routed || r.provider);
+      const clientLbl = r.client_name ? `${r.client_name} · ${r.endpoint || "—"}` : (r.endpoint || "—");
       return el(
         "tr",
         {},
         el("td", { className: "mono muted-label", text: fmtTime(r.timestamp) }),
-        el("td", { className: "mono", text: r.endpoint || "—" }),
+        el("td", { className: "mono", text: clientLbl }),
         el("td", { className: "mono" }, el("span", { className: "provider-cell" }, createIconSvg(brand, 13), `${r.model_routed || "—"} (${r.tier || "—"})`)),
         el("td", {}, el("span", { className: "decision-pill mono", dataset: { decision: r.guardrail_action || "ALLOW" }, text: r.guardrail_action || "ALLOW" })),
-        el("td", { className: "text-right mono", text: `${fmtInt(r.tokens_in_raw)} -> ${fmtInt(r.tokens_in_opt)}` }),
+        el("td", { className: "text-right mono" },
+          `${fmtInt(r.tokens_in_raw)}->${fmtInt(r.tokens_in_opt)}`,
+          el("span", { className: "muted-label", text: ` / ${fmtInt(r.tokens_out)} out` })
+        ),
         el("td", { className: "text-right mono", text: `${fmtMs(r.control_ms)} / ${fmtMs(r.upstream_ms)}` }),
-        el("td", { className: "text-right mono text-success", text: fmtUsd(r.cost_saved_usd) })
+        el("td", { className: "text-right mono" },
+          `${fmtUsd(r.cost_usd)} `,
+          el("span", { className: "text-success", text: `(+${fmtUsd(r.cost_saved_usd)})` })
+        )
       );
     })
   );
@@ -2154,7 +2182,7 @@ async function loadAudit() {
 
 function exportCsv() {
   if (!state.auditRecords.length) return showToast("No records to export.", "error");
-  const cols = ["timestamp", "request_id", "endpoint", "model_routed", "provider", "tier", "guardrail_action", "tokens_in_raw", "tokens_in_opt", "control_ms", "upstream_ms", "cost_saved_usd"];
+  const cols = ["timestamp", "request_id", "client_name", "endpoint", "model_routed", "provider", "tier", "guardrail_action", "tokens_in_raw", "tokens_in_opt", "tokens_out", "control_ms", "upstream_ms", "cost_usd", "cost_saved_usd"];
   const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
   const csv = [cols.join(","), ...state.auditRecords.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -2189,12 +2217,18 @@ function connectWs() {
           const destId = resolveDestIdForEvent(r.provider, r.tier, r.guardrail_action, r.cache_hit);
           const normTier = r.guardrail_action === "BLOCK" ? "block" : r.cache_hit ? "cache" : r.tier;
           const pending = state.pendingPreset && Date.now() - state.pendingPreset.ts < 4000 ? state.pendingPreset : null;
-          const agIdx = pending
-            ? pending.agentIdx
-            : r.guardrail_action === "BLOCK" ? 4 : r.endpoint === "/v1/messages" ? 3 : r.cache_hit ? 2 : 0;
-          const agName = pending
-            ? pending.label
-            : r.endpoint === "/v1/messages" ? "Claude Code" : r.guardrail_action === "BLOCK" ? "RAG Attack" : "Live Agent";
+          const cname = String(r.client_name || "").toLowerCase();
+          const detectedIdx = r.guardrail_action === "BLOCK"
+            ? 4
+            : cname.includes("claude") || r.endpoint === "/v1/messages"
+              ? 3
+              : cname.includes("codex") || r.cache_hit
+                ? 2
+                : cname.includes("securedoc")
+                  ? 1
+                  : 0;
+          const agIdx = pending ? pending.agentIdx : detectedIdx;
+          const agName = pending ? pending.label : (r.client_name || "API Client");
           pushLiveStream({
             requestId: r.request_id,
             agentIdx: agIdx,
@@ -2206,7 +2240,7 @@ function connectWs() {
             replaceSingle: Boolean(pending),
           });
           const lbl = byId("deckActiveLabel");
-          const tag = r.guardrail_action === "BLOCK" ? "BLOCKED 403" : r.cache_hit ? "CACHE HIT · $0" : `${r.tier} · ${r.guardrail_action}`;
+          const tag = r.guardrail_action === "BLOCK" ? "BLOCKED 403" : r.cache_hit ? "CACHE HIT · $0" : `${r.tier} · ${fmtInt(r.tokens_in_opt)} in / ${fmtInt(r.tokens_out)} out`;
           if (lbl) lbl.textContent = `${agName} -> ${r.cache_hit ? "Semantic Cache" : (r.model_routed || r.provider)} (${fmtMs(r.control_ms)} CPU · ${tag})`;
           renderSignalFlowSvg();
           renderTelemetryCharts();

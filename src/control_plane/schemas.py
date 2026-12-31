@@ -112,6 +112,7 @@ class AuditRecord(BaseModel):
     request_id: str
     timestamp: str
     endpoint: str
+    client_name: str = ""
     model_requested: str
     model_routed: str
     provider: str
@@ -120,6 +121,7 @@ class AuditRecord(BaseModel):
     tokens_in_raw: int = 0
     tokens_in_opt: int = 0
     tokens_saved: int = 0
+    tokens_out: int = 0
     cache_hit: bool = False
     prefix_aligned: bool = False
     control_ms: float = 0.0

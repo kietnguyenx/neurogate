@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=10" />
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
-  <script src="/static/app.js?v=10" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <script src="/static/app.js?v=11" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -163,15 +163,26 @@
                 </div>
               </div>
 
-              <!-- Live Semantic Economy Summary -->
+              <!-- Live Semantic Economy Summary (9router-style Spend + Saved + In/Out Tokens) -->
               <div class="economy-col">
                 <div class="econ-hero">
-                  <div class="econ-row">
-                    <span class="muted-label">Total Saved</span>
-                    <span id="kpiCostSavedPct" class="state-badge mono" data-tone="ok">0.0%</span>
+                  <div class="econ-dual">
+                    <div class="econ-half">
+                      <span class="muted-label">Spent Today</span>
+                      <div id="kpiCostSpent" class="econ-big mono">$0.0000</div>
+                    </div>
+                    <div class="econ-half econ-half-right">
+                      <div class="econ-row econ-row-end">
+                        <span class="muted-label">Saved</span>
+                        <span id="kpiCostSavedPct" class="state-badge mono" data-tone="ok">0.0%</span>
+                      </div>
+                      <div id="kpiCostSaved" class="econ-big mono text-success">$0.0000</div>
+                    </div>
                   </div>
-                  <div id="kpiCostSaved" class="econ-big mono text-success">$0.0000</div>
-                  <div id="kpiBudgetSub" class="econ-sub mono">Spent $0.00 / $10.00 budget</div>
+                  <div class="budget-track" role="progressbar" aria-label="Daily budget usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div id="kpiBudgetFill" class="budget-fill"></div>
+                  </div>
+                  <div id="kpiBudgetSub" class="econ-sub mono">Budget $0.00 / $10.00 (0.0%)</div>
                 </div>
 
                 <div class="econ-mini-grid mono">
@@ -181,9 +192,9 @@
                     <span id="kpiRequestsSub" class="econ-tiny">Cache 0%</span>
                   </div>
                   <div class="econ-mini">
-                    <span class="muted-label">Trimmed</span>
-                    <strong id="kpiCompressionPct">0.0%</strong>
-                    <span id="kpiPrefixSub" class="econ-tiny">Prefix 0%</span>
+                    <span class="muted-label">Tokens In / Out</span>
+                    <strong id="kpiTokensIo">0 / 0</strong>
+                    <span class="econ-tiny">Trim <span id="kpiCompressionPct" class="text-success">0.0%</span> · <span id="kpiPrefixSub">Prefix 0%</span></span>
                   </div>
                   <div class="econ-mini">
                     <span class="muted-label">Control P95</span>
@@ -602,12 +613,12 @@
                 <thead>
                   <tr>
                     <th scope="col">Time</th>
-                    <th scope="col">Endpoint</th>
+                    <th scope="col">Client / Endpoint</th>
                     <th scope="col">Model / Tier</th>
                     <th scope="col">Guardrail</th>
-                    <th scope="col" class="text-right">Tokens</th>
+                    <th scope="col" class="text-right">In -&gt; Opt / Out</th>
                     <th scope="col" class="text-right">Ctrl / Up</th>
-                    <th scope="col" class="text-right">Saved</th>
+                    <th scope="col" class="text-right">Spent / Saved</th>
                   </tr>
                 </thead>
                 <tbody id="auditTableBody">

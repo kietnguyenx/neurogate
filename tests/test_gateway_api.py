@@ -450,9 +450,10 @@ def test_explicit_model_selection_honored_in_playground_and_completions(client: 
     assert rt["selected_model"] == "claude-sonnet-4-5"
     assert rt["tier"] == "frontier_cloud"
 
-    # 2. Explicit custom cheap model in /v1/chat/completions
+    # 2. Explicit custom cheap model + Codex CLI client auto-detection & real tokens_out tracking
     r_chat = client.post(
         "/v1/chat/completions",
+        headers={"User-Agent": "codex-cli/0.9.0"},
         json={
             "model": "deepseek-chat",
             "messages": [{"role": "user", "content": "Say hello cleanly"}],
@@ -461,4 +462,11 @@ def test_explicit_model_selection_honored_in_playground_and_completions(client: 
     assert r_chat.status_code == 200
     assert r_chat.headers["X-NeuroGate-Model"] == "deepseek-chat"
     assert r_chat.headers["X-NeuroGate-Route"] == "cheap_cloud"
+
+    audit_rec = client.get("/api/audit?limit=1").json()["records"][0]
+    assert audit_rec["client_name"] == "Codex CLI"
+    assert audit_rec["tokens_out"] > 0
+    kpis = client.get("/api/metrics").json()["kpis"]
+    assert kpis["total_tokens_out"] > 0
+
 

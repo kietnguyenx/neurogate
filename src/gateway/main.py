@@ -212,6 +212,66 @@ def _extract_assistant_text(completion: dict[str, Any]) -> str:
     return ""
 
 
+def _detect_client_name(headers: dict[str, str], endpoint: str) -> str:
+    """Auto-detect calling coding agent / SDK from HTTP headers and endpoint."""
+    norm = {k.lower(): str(v).strip() for k, v in headers.items() if v}
+    explicit = norm.get("x-neurogate-client") or norm.get("x-title") or ""
+    if explicit:
+        return explicit[:32]
+    ua = norm.get("user-agent", "").lower()
+    ref = norm.get("http-referer", "").lower()
+    combined = f"{ua} {ref}"
+    if "claude-code" in combined or "claude-cli" in combined or "anthropic" in combined:
+        return "Claude Code"
+    if "codex" in combined:
+        return "Codex CLI"
+    if "antigravity" in combined:
+        return "Antigravity"
+    if "cursor" in combined:
+        return "Cursor"
+    if "opencode" in combined:
+        return "OpenCode"
+    if "cline" in combined or "roo-code" in combined:
+        return "Cline"
+    if "aider" in combined:
+        return "Aider"
+    if "querylens" in combined:
+        return "QueryLens"
+    if "securedoc" in combined:
+        return "SecureDoc-AI"
+    if endpoint == "/v1/messages" or "anthropic-version" in norm:
+        return "Claude Code"
+    if "openai" in combined:
+        return "OpenAI SDK"
+    if "mozilla" in combined:
+        return "Web UI"
+    return "API Client"
+
+
+def _extract_usage_tokens(
+    payload: dict[str, Any] | None,
+    pipeline: ControlPlanePipeline,
+    fallback_text: str = "",
+) -> tuple[int | None, int]:
+    """Extract exact (prompt_tokens, completion_tokens) from provider usage or count via tiktoken."""
+    in_tok: int | None = None
+    out_tok = 0
+    if isinstance(payload, dict):
+        usage = payload.get("usage")
+        if isinstance(usage, dict):
+            raw_in = usage.get("prompt_tokens") or usage.get("input_tokens")
+            raw_out = usage.get("completion_tokens") or usage.get("output_tokens")
+            if isinstance(raw_in, (int, float)) and raw_in > 0:
+                in_tok = int(raw_in)
+            if isinstance(raw_out, (int, float)) and raw_out > 0:
+                out_tok = int(raw_out)
+    if out_tok <= 0:
+        text = fallback_text or (_extract_assistant_text(payload) if isinstance(payload, dict) else "")
+        if text:
+            out_tok = pipeline.auditor.count_tokens(text)
+    return in_tok, max(0, out_tok)
+
+
 def _build_neurogate_headers(result: PipelineResult, provider_override: str | None = None) -> dict[str, str]:
     route = result.route
     opt = result.optimization
@@ -357,6 +417,7 @@ async def chat_completions(
 ) -> Any:
     rt = get_runtime()
     headers_dict = dict(raw_request.headers)
+    client_name = _detect_client_name(headers_dict, "/v1/chat/completions")
     raw_messages = [m.model_dump(exclude_none=True) for m in req.messages]
 
     pipeline_res = rt.pipeline.process(
@@ -372,8 +433,10 @@ async def chat_completions(
         rt.pipeline.record_audit(
             pipeline_res,
             endpoint="/v1/chat/completions",
+            client_name=client_name,
             model_requested=req.model,
             upstream_ms=0.0,
+            tokens_out=0,
         )
         return JSONResponse(
             status_code=403,
@@ -393,11 +456,14 @@ async def chat_completions(
         rehydrated = _rehydrate_completion_payload(
             pipeline_res.cached_response, rt.pipeline, pipeline_res.guardrail.pii_map
         )
+        _, cache_out_tok = _extract_usage_tokens(rehydrated, rt.pipeline)
         rt.pipeline.record_audit(
             pipeline_res,
             endpoint="/v1/chat/completions",
+            client_name=client_name,
             model_requested=req.model,
             upstream_ms=0.0,
+            tokens_out=cache_out_tok,
             actual_cost_usd=0.0,
         )
         if req.stream:
@@ -445,6 +511,7 @@ async def chat_completions(
         async def _stream_with_telemetry() -> AsyncIterator[str]:
             rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map)
             collected_text: list[str] = []
+            stream_usage: dict[str, Any] = {}
             success = True
             err_msg: str | None = None
             try:
@@ -468,6 +535,8 @@ async def chat_completions(
                         raw_json = sse_line[5:].strip()
                         try:
                             chunk_obj = json.loads(raw_json)
+                            if isinstance(chunk_obj.get("usage"), dict):
+                                stream_usage = chunk_obj["usage"]
                             choices = chunk_obj.get("choices") or []
                             if choices and isinstance(choices[0], dict):
                                 delta = choices[0].get("delta") or {}
@@ -486,6 +555,12 @@ async def chat_completions(
                 raise
             finally:
                 up_ms = (time.perf_counter() - t_up) * 1000.0
+                full_text = "".join(collected_text)
+                in_actual, out_tok = _extract_usage_tokens(
+                    {"usage": stream_usage} if stream_usage else None,
+                    rt.pipeline,
+                    fallback_text=full_text,
+                )
                 rt.pipeline.record_upstream_outcome(
                     selected_provider,
                     success=success,
@@ -496,14 +571,17 @@ async def chat_completions(
                 rt.pipeline.record_audit(
                     pipeline_res,
                     endpoint="/v1/chat/completions",
+                    client_name=client_name,
                     model_requested=req.model,
                     upstream_ms=up_ms,
+                    tokens_out=out_tok,
+                    tokens_in_actual=in_actual,
                 )
                 if success:
                     rt.shadow_eval.schedule(
                         request_id=pipeline_res.request_id,
                         request_payload=pipeline_res.modified_request,
-                        primary_text="".join(collected_text),
+                        primary_text=full_text,
                         primary_model=meta.model,
                         primary_latency_ms=up_ms,
                     )
@@ -562,11 +640,15 @@ async def chat_completions(
         dispatch_res.payload, rt.pipeline, pii_map
     )
 
+    in_actual, out_tok = _extract_usage_tokens(rehydrated_payload, rt.pipeline)
     rt.pipeline.record_audit(
         pipeline_res,
         endpoint="/v1/chat/completions",
+        client_name=client_name,
         model_requested=req.model,
         upstream_ms=dispatch_res.latency_ms,
+        tokens_out=out_tok,
+        tokens_in_actual=in_actual,
     )
 
     rt.shadow_eval.schedule(
@@ -600,6 +682,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
     requested_model = str(anth_payload.get("model") or "claude-sonnet-4-5")
     is_stream = bool(anth_payload.get("stream", False))
     headers_dict = dict(raw_request.headers)
+    client_name = _detect_client_name(headers_dict, "/v1/messages")
 
     openai_req = anthropic_to_openai_request(anth_payload)
     raw_messages = copy.deepcopy(openai_req["messages"])
@@ -616,8 +699,10 @@ async def anthropic_messages(raw_request: Request) -> Any:
         rt.pipeline.record_audit(
             pipeline_res,
             endpoint="/v1/messages",
+            client_name=client_name,
             model_requested=requested_model,
             upstream_ms=0.0,
+            tokens_out=0,
         )
         return JSONResponse(
             status_code=403,
@@ -639,11 +724,14 @@ async def anthropic_messages(raw_request: Request) -> Any:
         rehydrated = _rehydrate_completion_payload(
             pipeline_res.cached_response, rt.pipeline, pii_map
         )
+        _, cache_out_tok = _extract_usage_tokens(rehydrated, rt.pipeline)
         rt.pipeline.record_audit(
             pipeline_res,
             endpoint="/v1/messages",
+            client_name=client_name,
             model_requested=requested_model,
             upstream_ms=0.0,
+            tokens_out=cache_out_tok,
             actual_cost_usd=0.0,
         )
         if is_stream:
@@ -720,6 +808,8 @@ async def anthropic_messages(raw_request: Request) -> Any:
                 raise
             finally:
                 up_ms = (time.perf_counter() - t_up) * 1000.0
+                full_text = "".join(collected)
+                out_tok = rt.pipeline.auditor.count_tokens(full_text)
                 rt.pipeline.record_upstream_outcome(
                     selected_provider,
                     success=success,
@@ -730,14 +820,16 @@ async def anthropic_messages(raw_request: Request) -> Any:
                 rt.pipeline.record_audit(
                     pipeline_res,
                     endpoint="/v1/messages",
+                    client_name=client_name,
                     model_requested=requested_model,
                     upstream_ms=up_ms,
+                    tokens_out=out_tok,
                 )
                 if success:
                     rt.shadow_eval.schedule(
                         request_id=pipeline_res.request_id,
                         request_payload=pipeline_res.modified_request,
-                        primary_text="".join(collected),
+                        primary_text=full_text,
                         primary_model=meta.model,
                         primary_latency_ms=up_ms,
                     )
@@ -789,11 +881,15 @@ async def anthropic_messages(raw_request: Request) -> Any:
     rehydrated = _rehydrate_completion_payload(dispatch_res.payload, rt.pipeline, pii_map)
     anth_response = openai_to_anthropic_response(rehydrated, requested_model=requested_model)
 
+    in_actual, out_tok = _extract_usage_tokens(rehydrated, rt.pipeline)
     rt.pipeline.record_audit(
         pipeline_res,
         endpoint="/v1/messages",
+        client_name=client_name,
         model_requested=requested_model,
         upstream_ms=dispatch_res.latency_ms,
+        tokens_out=out_tok,
+        tokens_in_actual=in_actual,
     )
     rt.shadow_eval.schedule(
         request_id=pipeline_res.request_id,
