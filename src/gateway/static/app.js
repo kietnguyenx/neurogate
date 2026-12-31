@@ -1,15 +1,26 @@
 /**
- * NeuroGate — Signal Deck & Control Plane Client
- * Features: Monochrome Titanium / Pure Paper theme toggle, Clean 4-Station Optical Flow
- * driven by live FastAPI telemetry, custom LLM brand SVG icons, SSE Playground,
- * SVG Pareto benchmark chart, and WebSocket Audit Log.
- * Zero unsafe DOM HTML sinks.
+ * NeuroGate — Live Control Plane & Signal Deck Client (v5)
+ * - 100% Dynamic LLM Fleet (reads live providers/models from FastAPI — zero hardcoded models)
+ * - Dual Orientation Signal Deck: Default 3-Tier Vertical Waterfall + 1-click Horizontal switch
+ * - Full 5-Color Semantic Signal Coding (Cache Emerald, Local Primary, Cheap Sky, Frontier Amber, 403 Rose)
+ * - Concurrent Multi-Stream optical fiber rendering (zero path dots) + WCAG 2.2.2 motion pause
+ * - 60fps Monotone-Spline Interactive Pareto Frontier with 1-line footer & live Apply to /api/config
+ * - 3 Silky In-Place Telemetry Charts (Cost Burn vs Saved, Token Economy, Station Latency vs 30ms SLA)
+ * - Pure DOM / SVG construction — ZERO unsafe innerHTML sinks.
  */
 
 "use strict";
 
 const SLA_MS = 30.0;
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+const AGENTS = [
+  { key: "querylens_sql", label: "QueryLens", tag: "SQL" },
+  { key: "securedoc_legal", label: "SecureDoc-AI", tag: "Legal RAG" },
+  { key: "codex_cache", label: "Codex CLI", tag: "Code / Cache" },
+  { key: "pii_json", label: "Claude Code", tag: "PII + JSON" },
+  { key: "indirect_injection", label: "RAG Attack", tag: "403 Test", isAttack: true },
+];
 
 const PRESETS = {
   querylens_sql: {
@@ -67,18 +78,20 @@ const PRESETS = {
 
 const state = {
   theme: document.documentElement.dataset.theme || "dark",
+  deckLayout: (() => {
+    try { return localStorage.getItem("neurogate-deck-layout") === "horizontal" ? "horizontal" : "vertical"; }
+    catch { return "vertical"; }
+  })(),
+  motionPaused: false,
   activeTab: "overview",
   metrics: null,
   benchmarks: null,
   auditRecords: [],
   config: { cost_quality_bias: 0.5, output_policy: "balanced", pii_redaction_enabled: true, shadow_sample_rate: 0.05 },
-  flow: {
-    presetKey: "querylens_sql",
-    agentName: "QueryLens",
-    rail: "cheap", // cache | local | cheap | frontier | block
-    modelLabel: "Gemini Flash-Lite",
-    stationMs: [1.8, 0.3, 1.4, 1.9],
-  },
+  stationMs: [2.1, 0.4, 1.8, 2.0],
+  activeStreams: [], // Rolling live concurrent streams (up to 5 simultaneous)
+  pareto: { mode: "both", selectedIdx: 0, points: [], cleanup: null },
+  charts: { spendIdx: 0, tokenSeg: "crusher", latIdx: 0 },
   ws: null,
   wsRetryMs: 1000,
   configTimer: null,
@@ -98,7 +111,7 @@ function el(tag, props = {}, ...children) {
     if (k === "className") node.className = v;
     else if (k === "text") node.textContent = String(v);
     else if (k === "dataset") Object.entries(v).forEach(([dk, dv]) => { if (dv != null) node.dataset[dk] = String(dv); });
-    else if (k.startsWith("aria-") || k === "role" || k === "scope" || k === "colspan" || k === "title") node.setAttribute(k, String(v));
+    else if (k.startsWith("aria-") || k === "role" || k === "scope" || k === "colspan" || k === "title" || k === "list") node.setAttribute(k, String(v));
     else node[k] = v;
   }
   children.flat().forEach((c) => {
@@ -119,6 +132,35 @@ function svgEl(tag, attrs = {}, text = null, ...children) {
 
 function cssVar(name) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function themeColors() {
+  return {
+    bg: cssVar("--bg") || "#0a0a0b",
+    header: cssVar("--header") || "#101012",
+    card: cssVar("--card") || "#141417",
+    surface: cssVar("--surface") || "#1b1b1f",
+    hover: cssVar("--hover") || "#24242a",
+    border: cssVar("--border") || "#27272c",
+    borderStrong: cssVar("--border-strong") || "#3f3f46",
+    fg: cssVar("--fg") || "#f4f4f5",
+    muted: cssVar("--muted") || "#9ca3af",
+    primary: cssVar("--primary") || "#f4f4f5",
+    primaryFg: cssVar("--primary-fg") || "#09090b",
+    mint: cssVar("--success") || "#34d399",
+    sky: cssVar("--sky") || "#38bdf8",
+    amber: cssVar("--warning") || "#fbbf24",
+    rose: cssVar("--error") || "#f87171",
+  };
+}
+
+function tierColor(tier, c) {
+  const t = String(tier || "").toLowerCase();
+  if (t === "block" || t === "blocked") return c.rose;
+  if (t === "cache") return c.mint;
+  if (t === "local") return c.primary;
+  if (t === "cheap_cloud" || t === "cheap") return c.sky;
+  return c.amber;
 }
 
 const fmtUsd = (v) => {
@@ -162,18 +204,23 @@ async function fetchJson(url, opts = {}) {
 }
 
 /* ============================================================================
- * Vector Brand & Agent SVG Icons (Pure DOM SVG, zero raw HTML strings)
+ * 11+ Dynamic LLM Brand & Agent Vector SVG Icons (Auto-detected by model/provider)
  * ========================================================================== */
 
 function brandForName(name) {
   const s = String(name || "").toLowerCase();
+  if (s.includes("block") || s.includes("halt") || s.includes("shield") || s.includes("403")) return "shield";
   if (s.includes("cache")) return "cache";
-  if (s.includes("block") || s.includes("halt") || s.includes("shield")) return "shield";
-  if (s.includes("qwen") || s.includes("local") || s.includes("spec")) return "qwen";
+  if (s.includes("deepseek")) return "deepseek";
+  if (s.includes("llama") || s.includes("meta")) return "meta";
+  if (s.includes("mistral") || s.includes("mixtral") || s.includes("codestral")) return "mistral";
+  if (s.includes("grok") || s.includes("xai")) return "grok";
   if (s.includes("claude") || s.includes("anthropic")) return "claude";
-  if (s.includes("openai") || s.includes("gpt")) return "openai";
-  if (s.includes("gemini")) return "gemini";
-  return "gemini";
+  if (s.includes("openai") || s.includes("gpt") || s.includes("o1") || s.includes("o3") || s.includes("o4")) return "openai";
+  if (s.includes("gemini") || s.includes("gemma") || s.includes("google")) return "gemini";
+  if (s.includes("qwen") || s.includes("ollama") || s.includes("local") || s.includes("spec") || s.includes("vllm")) return "qwen";
+  if (s.includes("openrouter")) return "openrouter";
+  return "generic";
 }
 
 function createIconSvg(kind, size = 15) {
@@ -187,6 +234,26 @@ function createIconSvg(kind, size = 15) {
       svgEl("circle", { cx: 12, cy: 12, r: 8.5, stroke: "#10b981", "stroke-width": 1.8 }),
       svgEl("polygon", { points: "12,5.5 17.6,8.8 17.6,15.2 12,18.5 6.4,15.2 6.4,8.8", stroke: "#10b981", "stroke-width": 1.5, fill: "none" }),
       svgEl("circle", { cx: 12, cy: 12, r: 2.2, fill: "#10b981" })
+    );
+  } else if (kind === "deepseek") {
+    root.append(
+      svgEl("path", { d: "M4 13C4 8.5 8 5.5 13 6C17.5 6.5 20 9.5 20 13C20 16.5 16.5 18.5 12 18.5C8.5 18.5 6 17 4 13Z", stroke: "#60a5fa", "stroke-width": 1.8, fill: "rgba(96,165,250,0.14)" }),
+      svgEl("circle", { cx: 14.5, cy: 11.5, r: 1.6, fill: "#60a5fa" })
+    );
+  } else if (kind === "meta") {
+    root.append(svgEl("path", { d: "M4 15.5C4 11 6.8 7.5 9.2 7.5C11.4 7.5 12.6 10.5 14.8 15.5C16.2 18 19.5 17.5 19.5 13.5C19.5 9.5 17 7.5 14.8 7.5C12.6 7.5 11.4 10.5 9.2 15.5C7.6 18 4 17.5 4 15.5Z", stroke: "#818cf8", "stroke-width": 1.9, "stroke-linecap": "round" }));
+  } else if (kind === "mistral") {
+    root.append(svgEl("path", { d: "M4 6H8V10H16V6H20V18H16V14H8V18H4V6Z", fill: "#f97316" }));
+  } else if (kind === "grok") {
+    root.append(
+      svgEl("path", { d: "M5 19L19 5M6 6L18 18", stroke: "currentColor", "stroke-width": 2.2, "stroke-linecap": "round" }),
+      svgEl("circle", { cx: 12, cy: 12, r: 8.5, stroke: "currentColor", "stroke-width": 1.4, opacity: 0.45 })
+    );
+  } else if (kind === "openrouter") {
+    root.append(
+      svgEl("path", { d: "M4 12H11L17 7M11 12L17 17", stroke: "#fbbf24", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }),
+      svgEl("circle", { cx: 18.5, cy: 6.5, r: 2.1, fill: "#fbbf24" }),
+      svgEl("circle", { cx: 18.5, cy: 17.5, r: 2.1, fill: "#fbbf24" })
     );
   } else if (kind === "qwen") {
     root.append(
@@ -211,10 +278,15 @@ function createIconSvg(kind, size = 15) {
       svgEl("path", { d: "M6 3H14L19 8V21H6V3Z", stroke: "currentColor", "stroke-width": 1.7 }),
       svgEl("path", { d: "M14 3V8H19M9 13H15M9 17H13", stroke: "currentColor", "stroke-width": 1.7, "stroke-linecap": "round" })
     );
-  } else {
+  } else if (kind === "cli") {
     root.append(
       svgEl("rect", { x: 3, y: 4, width: 18, height: 16, rx: 3, stroke: "currentColor", "stroke-width": 1.7 }),
       svgEl("path", { d: "M7.5 9.5L11 12L7.5 14.5M12.5 14.5H16.5", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round" })
+    );
+  } else {
+    root.append(
+      svgEl("polygon", { points: "12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5", stroke: "currentColor", "stroke-width": 1.8 }),
+      svgEl("circle", { cx: 12, cy: 12, r: 2.5, fill: "currentColor" })
     );
   }
   return root;
@@ -227,7 +299,7 @@ function hydrateStaticIcons() {
 }
 
 /* ============================================================================
- * Theme Toggle (Monochrome Titanium Dark <-> Pure Paper & Ink Light)
+ * Theme Toggle & Motion Control
  * ========================================================================== */
 
 function applyTheme(nextTheme, persist = true) {
@@ -239,13 +311,18 @@ function applyTheme(nextTheme, persist = true) {
     try { localStorage.setItem("neurogate-theme", state.theme); } catch { /* ignore */ }
   }
   const btn = byId("btnThemeToggle");
-  if (btn) btn.textContent = state.theme === "dark" ? "Light" : "Dark";
+  if (btn) {
+    const label = state.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  }
 
   renderSignalFlowSvg();
   startBackdropCanvas();
+  renderTelemetryCharts();
   if (state.benchmarks?.ml_control_plane) {
     const rt = state.benchmarks.ml_control_plane.router || {};
-    renderPareto(rt.pareto?.pareto_curve || [], rt.pareto?.recommended_operating_point);
+    mountInteractivePareto(rt.pareto?.pareto_curve || [], rt.pareto?.recommended_operating_point);
   }
 }
 
@@ -261,141 +338,491 @@ function initTheme() {
   });
 }
 
+function applyDeckLayout(layout, persist = true) {
+  state.deckLayout = layout === "horizontal" ? "horizontal" : "vertical";
+  const body = byId("deckBody");
+  if (body) body.dataset.layout = state.deckLayout;
+  const btnV = byId("btnLayoutVertical");
+  const btnH = byId("btnLayoutHorizontal");
+  if (btnV && btnH) {
+    const isV = state.deckLayout === "vertical";
+    btnV.classList.toggle("active", isV);
+    btnV.setAttribute("aria-pressed", String(isV));
+    btnH.classList.toggle("active", !isV);
+    btnH.setAttribute("aria-pressed", String(!isV));
+  }
+  if (persist) {
+    try { localStorage.setItem("neurogate-deck-layout", state.deckLayout); } catch { /* ignore */ }
+  }
+  renderSignalFlowSvg();
+  requestAnimationFrame(startBackdropCanvas);
+}
+
+function toggleMotionPause() {
+  state.motionPaused = !state.motionPaused;
+  document.documentElement.classList.toggle("motion-paused", state.motionPaused);
+  const btn = byId("btnMotionToggle");
+  if (btn) {
+    const label = state.motionPaused ? "Resume ambient motion" : "Pause ambient motion";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.querySelector(".icon-pause")?.classList.toggle("hidden", state.motionPaused);
+    btn.querySelector(".icon-play")?.classList.toggle("hidden", !state.motionPaused);
+  }
+  startBackdropCanvas();
+}
+
 /* ============================================================================
- * Clean 4-Station Optical Flow SVG + Subtle Waveform Canvas Backdrop
+ * 100% Dynamic LLM Destination Fleet (Zero Hardcoding!)
  * ========================================================================== */
 
-function railFromRecord(tier, guardrailAction, cacheHit) {
-  if (guardrailAction === "BLOCK") return "block";
-  if (cacheHit || tier === "cache") return "cache";
-  if (tier === "local") return "local";
-  if (tier === "cheap_cloud") return "cheap";
-  return "frontier";
+function formatProviderName(raw) {
+  const s = String(raw || "").trim();
+  const known = {
+    local_specserve: "Local SpecServe",
+    gemini_flash_lite: "Gemini Flash-Lite",
+    openai_mini: "OpenAI Mini",
+    gemini_pro: "Gemini Pro",
+    openai_frontier: "OpenAI Frontier",
+    openrouter_frontier: "OpenRouter",
+    openrouter_cheap: "OpenRouter Cheap",
+    anthropic_frontier: "Claude Frontier",
+    mock_local: "Local Fast (Mock)",
+    mock_frontier: "Frontier (Mock)",
+  };
+  if (known[s]) return known[s];
+  return s
+    .replace(/^(mock\/|openai\/|google\/|anthropic\/)/i, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (m) => m.toUpperCase())
+    .slice(0, 18);
 }
+
+function subtitleForProvider(p) {
+  const tier = String(p.tier || "").toLowerCase();
+  const lat = num(p.ewma_latency_ms);
+  const cs = String(p.circuit_state || "CLOSED").toUpperCase();
+  if (cs !== "CLOSED") return `CIRCUIT ${cs}`;
+  if (tier === "local") return lat > 0 ? `$0 · ${lat.toFixed(0)}ms` : "$0 · Local";
+  if (tier === "cheap_cloud") return lat > 0 ? `Cheap · ${lat.toFixed(0)}ms` : "Cheap Cloud";
+  if (tier === "frontier_cloud") return lat > 0 ? `Frontier · ${lat.toFixed(0)}ms` : "Frontier";
+  return lat > 0 ? `${lat.toFixed(0)}ms · Mock` : "Demo Arm";
+}
+
+function buildDynamicDestinations() {
+  const dests = [
+    { id: "block_403", key: "block", label: "403 Interlock", sub: "Blocked · S1", tier: "block", source: "s1", brand: "shield" },
+    { id: "semantic_cache", key: "cache", label: "Semantic Cache", sub: "$0 · <1ms", tier: "cache", source: "s2", brand: "cache" },
+  ];
+
+  const providers = Array.isArray(state.metrics?.bandit_providers) ? state.metrics.bandit_providers : [];
+  const seen = new Set(["block_403", "semantic_cache"]);
+
+  providers.forEach((p) => {
+    const pid = String(p.provider || "").trim();
+    if (!pid || seen.has(pid)) return;
+    seen.add(pid);
+    // Normalize mock tiers based on name so colors still convey Cheap/Local vs Frontier accurately
+    let normTier = String(p.tier || "cheap_cloud").toLowerCase();
+    if (normTier === "mock") normTier = pid.includes("frontier") ? "frontier_cloud" : "cheap_cloud";
+    dests.push({
+      id: pid,
+      key: pid,
+      label: formatProviderName(pid),
+      sub: subtitleForProvider(p),
+      tier: normTier,
+      source: "s4",
+      brand: brandForName(pid),
+    });
+  });
+
+  // Also auto-add any custom/dynamic routed provider or model seen in live traffic!
+  state.activeStreams.forEach((st) => {
+    if (!st.destId || seen.has(st.destId)) return;
+    seen.add(st.destId);
+    dests.push({
+      id: st.destId,
+      key: st.destId,
+      label: formatProviderName(st.modelLabel || st.destId),
+      sub: `${num(st.ms).toFixed(1)}ms · Live`,
+      tier: st.tier || "cheap_cloud",
+      source: "s4",
+      brand: brandForName(st.modelLabel || st.destId),
+    });
+  });
+
+  return dests;
+}
+
+function resolveDestIdForEvent(provider, tier, guardrailAction, cacheHit) {
+  if (guardrailAction === "BLOCK") return "block_403";
+  if (cacheHit || tier === "cache") return "semantic_cache";
+  const dests = buildDynamicDestinations();
+  const direct = dests.find((d) => d.id === provider);
+  if (direct) return direct.id;
+  // Fallback match by tier
+  const byTier = dests.find((d) => d.source === "s4" && d.tier === tier);
+  if (byTier) return byTier.id;
+  return provider || "mock_local";
+}
+
+function pushLiveStream({ agentIdx, agentName, destId, modelLabel, tier, ms }) {
+  const now = Date.now();
+  // Keep concurrent streams within a 6s window (max 5 visible lanes), deduplicated by (agentIdx, destId)
+  const fresh = state.activeStreams.filter((s) => now - s.ts < 6000 && !(s.agentIdx === agentIdx && s.destId === destId));
+  fresh.unshift({
+    agentIdx: clamp(num(agentIdx, 0), 0, AGENTS.length - 1),
+    agentName: agentName || AGENTS[0].label,
+    destId,
+    modelLabel: modelLabel || formatProviderName(destId),
+    tier,
+    ms: num(ms, 4.5),
+    ts: now,
+    dur: `${(0.72 + (fresh.length % 4) * 0.12).toFixed(2)}s`,
+  });
+  state.activeStreams = fresh.slice(0, 5);
+}
+
+/* ============================================================================
+ * Dynamic Optical Signal Deck Renderer (Vertical 3-Tier & Horizontal Modes)
+ * Pure optical fiber flow — ZERO round path dots, ZERO overlapping cards!
+ * ========================================================================== */
 
 function renderSignalFlowSvg() {
   const svg = byId("signalFlowSvg");
   if (!svg) return;
 
-  const fg = cssVar("--fg") || "#f4f4f5";
-  const muted = cssVar("--muted") || "#9ca3af";
-  const card = cssVar("--card") || "#141417";
-  const hover = cssVar("--hover") || "#24242a";
-  const border = cssVar("--border") || "#27272c";
-  const primary = cssVar("--primary") || "#f4f4f5";
-  const mint = cssVar("--success") || "#34d399";
-  const sky = cssVar("--sky") || "#38bdf8";
-  const amber = cssVar("--warning") || "#fbbf24";
-  const rose = cssVar("--error") || "#f87171";
+  const c = themeColors();
+  const dests = buildDynamicDestinations();
+  const destIndexById = new Map(dests.map((d, i) => [d.id, i]));
 
-  const eps = [
-    { key: "cache", y: 16, label: "Semantic Cache", sub: "$0 · <1ms", color: mint, icon: "cache" },
-    { key: "local", y: 64, label: "Qwen3-4B GPU", sub: "$0 · SpecServe", color: primary, icon: "qwen" },
-    { key: "cheap", y: 112, label: "Gemini Flash-Lite", sub: "$0.10/1M", color: sky, icon: "gemini" },
-    { key: "frontier", y: 160, label: "Claude / Gemini Pro", sub: "Frontier", color: amber, icon: "claude" },
-    { key: "block", y: 208, label: "403 Interlock", sub: "Blocked", color: rose, icon: "shield" },
-  ];
+  // Active streams (if none yet, calm idle state with subtle last-selected route highlight)
+  const streams = state.activeStreams.length
+    ? state.activeStreams
+    : [{
+      agentIdx: 0,
+      agentName: "QueryLens",
+      destId: dests[Math.min(3, dests.length - 1)]?.id || "semantic_cache",
+      modelLabel: dests[Math.min(3, dests.length - 1)]?.label || "Semantic Cache",
+      tier: dests[Math.min(3, dests.length - 1)]?.tier || "cheap_cloud",
+      ms: num(state.stationMs.reduce((a, b) => a + b, 0), 6.2),
+      dur: "0.85s",
+      idleDefault: true,
+    }];
 
-  const rail = state.flow.rail;
-  const activeEp = eps.find((e) => e.key === rail) || eps[2];
-  const col = activeEp.color;
-  const ms = state.flow.stationMs;
-
-  const paths = {
-    cache: "M 424 112 C 460 112, 460 32, 496 32",
-    local: "M 424 118 C 460 118, 460 80, 496 80",
-    cheap: "M 424 124 C 460 124, 460 128, 496 128",
-    frontier: "M 424 130 C 460 130, 460 176, 496 176",
-    block: "M 92 152 C 92 214, 420 224, 496 224",
-  };
-  const fullPath = rail === "block"
-    ? "M 8 124 L 92 124 L 92 152 C 92 214, 420 224, 496 224"
-    : `M 8 124 L 424 124 ${paths[rail].replace(/^M\s+424\s+\d+/, "L 424 124")}`;
+  const activeAgentColor = new Map();
+  const activeDestMap = new Map();
+  streams.forEach((s) => {
+    const dIdx = destIndexById.get(s.destId);
+    if (dIdx === undefined) return;
+    const col = tierColor(dests[dIdx].tier, c);
+    if (!activeAgentColor.has(s.agentIdx)) activeAgentColor.set(s.agentIdx, col);
+    if (!activeDestMap.has(dIdx)) activeDestMap.set(dIdx, []);
+    activeDestMap.get(dIdx).push({ ...s, dIdx, col });
+  });
 
   const nodes = [];
+  const ms = state.stationMs;
+  const hasBlock = streams.some((s) => s.destId === "block_403" && !s.idleDefault);
+  const hasCache = streams.some((s) => s.destId === "semantic_cache" && !s.idleDefault);
+  const s1ToS2Colors = [...new Set(streams.filter((s) => s.destId !== "block_403").map((s) => tierColor(s.tier, c)))];
+  const s2ToS4Streams = streams.filter((s) => s.destId !== "block_403" && s.destId !== "semantic_cache");
+  const s2ToS4Colors = [...new Set(s2ToS4Streams.map((s) => tierColor(s.tier, c)))];
 
-  // Subtle rotating Conformal orbital ring around S4 Router
-  nodes.push(svgEl("circle", { cx: 384, cy: 124, r: 50, fill: "none", stroke: col, "stroke-width": 1, "stroke-dasharray": "5 9", opacity: 0.45, class: "spin-slow" }));
+  if (state.deckLayout === "vertical") {
+    // ------------------------------------------------------------------------
+    // VERTICAL 3-TIER WATERFALL (Auto 1-Row or 2-Row Staggered Dynamic Fleet!)
+    // ------------------------------------------------------------------------
+    const W = 920;
+    const nDest = dests.length;
+    const twoRows = nDest > 5;
+    const row1Count = twoRows ? Math.ceil(nDest / 2) : nDest;
+    const row2Count = twoRows ? nDest - row1Count : 0;
+    const cardW = 158, cardH = 48, gapX = 14;
+    const H = twoRows ? 396 : 326;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-  // Input + Station bus connectors
-  nodes.push(svgEl("path", { d: "M 8 124 L 54 124", fill: "none", stroke: col, "stroke-width": 2.2, class: "rail-flow" }));
-  nodes.push(svgEl("line", { x1: 130, y1: 124, x2: 148, y2: 124, stroke: rail === "block" ? border : col, "stroke-width": 1.8 }));
-  nodes.push(svgEl("line", { x1: 224, y1: 124, x2: 242, y2: 124, stroke: rail === "block" || rail === "cache" ? border : col, "stroke-width": 1.8 }));
-  nodes.push(svgEl("line", { x1: 318, y1: 124, x2: 344, y2: 124, stroke: rail === "block" || rail === "cache" ? border : col, "stroke-width": 1.8 }));
+    const agXs = [106, 283, 460, 637, 814];
+    const stXs = [81, 281, 481, 681];
+    const stCenters = [160, 360, 560, 760];
 
-  // Branching output rails
-  eps.forEach((ep) => {
-    const on = ep.key === rail;
-    nodes.push(svgEl("path", { d: paths[ep.key], fill: "none", stroke: on ? ep.color : border, "stroke-width": on ? 2.4 : 1.15, class: on ? "rail-flow" : "" }));
-  });
+    const destPos = dests.map((_, i) => {
+      const isRow2 = twoRows && i >= row1Count;
+      const idxInRow = isRow2 ? i - row1Count : i;
+      const countInRow = isRow2 ? row2Count : row1Count;
+      const totalW = countInRow * cardW + (countInRow - 1) * gapX;
+      const startX = (W - totalW) / 2;
+      return {
+        cx: startX + idxInRow * (cardW + gapX) + cardW / 2,
+        topY: isRow2 ? 326 : 254,
+        row: isRow2 ? 2 : 1,
+      };
+    });
 
-  // Stations S1, S2, S3
-  const stList = [
-    { x: 54, t: "S1 Guard", sub: "Direct+Ind", val: ms[0], on: true, c: rail === "block" ? rose : mint },
-    { x: 148, t: "S2 Cache", sub: "KV+Sem", val: ms[1], on: rail !== "block", c: rail === "cache" ? mint : primary },
-    { x: 242, t: "S3 Trim", sub: "Crusher", val: ms[2], on: rail !== "block" && rail !== "cache", c: primary },
-  ];
-  stList.forEach((st) => {
-    const g = svgEl("g");
-    if (st.on) g.append(svgEl("rect", { x: st.x, y: 92, width: 76, height: 64, rx: 9, fill: "none", stroke: st.c, "stroke-width": 1, class: "sonar-ring" }));
-    g.append(
-      svgEl("rect", { x: st.x, y: 92, width: 76, height: 64, rx: 9, fill: card, stroke: st.on ? st.c : border, "stroke-width": st.on ? 1.5 : 1 }),
-      svgEl("text", { x: st.x + 38, y: 112, fill: fg, "font-size": 11, "font-weight": 700, "text-anchor": "middle" }, st.t),
-      svgEl("text", { x: st.x + 38, y: 127, fill: muted, "font-size": 9, "text-anchor": "middle", class: "mono" }, st.sub),
-      svgEl("text", { x: st.x + 38, y: 144, fill: st.on ? st.c : muted, "font-size": 10.5, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(st.val).toFixed(1)}ms`)
-    );
-    nodes.push(g);
-  });
-
-  // S4 Conformal Router Circle Node
-  const s4On = rail !== "block" && rail !== "cache";
-  nodes.push(
-    svgEl(
-      "g",
-      {},
-      null,
-      svgEl("circle", { cx: 384, cy: 124, r: 40, fill: card, stroke: s4On ? col : border, "stroke-width": 1.6 }),
-      svgEl("text", { x: 384, y: 115, fill: fg, "font-size": 10.5, "font-weight": 700, "text-anchor": "middle" }, "S4 Router"),
-      svgEl("text", { x: 384, y: 129, fill: muted, "font-size": 8.5, "text-anchor": "middle", class: "mono" }, "Conformal"),
-      svgEl("text", { x: 384, y: 144, fill: s4On ? col : muted, "font-size": 10.5, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(ms[3]).toFixed(1)}ms`)
-    )
-  );
-
-  // Branded LLM Destination Nodes
-  eps.forEach((ep) => {
-    const on = ep.key === rail;
-    const fo = svgEl("foreignObject", { x: 504, y: ep.y + 8, width: 18, height: 18 });
-    const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
-    iconBox.style.color = on ? ep.color : muted;
-    iconBox.append(createIconSvg(ep.icon, 16));
-    fo.append(iconBox);
-
+    // Tier Annotations
     nodes.push(
-      svgEl(
-        "g",
-        {},
-        null,
-        svgEl("rect", { x: 496, y: ep.y, width: 154, height: 33, rx: 8, fill: on ? hover : card, stroke: on ? ep.color : border, "stroke-width": on ? 1.7 : 1 }),
-        fo,
-        svgEl("text", { x: 526, y: ep.y + 15, fill: on ? fg : muted, "font-size": 11, "font-weight": 600 }, ep.label),
-        svgEl("text", { x: 526, y: ep.y + 27, fill: on ? ep.color : muted, "font-size": 9.5, class: "mono" }, ep.sub)
-      )
+      svgEl("text", { x: 18, y: 18, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 1 · AGENTS (${activeAgentColor.size}/${AGENTS.length})`),
+      svgEl("text", { x: 18, y: 109, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 2 · CPU CONTROL PLANE (${streams.length} ${streams.length > 1 ? "CONCURRENT STREAMS" : "ACTIVE STREAM"})`),
+      svgEl("text", { x: 18, y: 239, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 3 · DYNAMIC LLM FLEET & INTERLOCKS (${nDest} NODES · AUTO-${twoRows ? "2-ROW" : "1-ROW"})`)
     );
-  });
 
-  // Single crisp signal packet smoothly gliding along the active route
-  const packet = svgEl("circle", { r: 4, fill: col });
-  packet.append(svgEl("animateMotion", { dur: "1.6s", repeatCount: "indefinite", path: fullPath }));
-  nodes.push(packet);
+    // Subtle Idle Guide Wires
+    agXs.forEach((x) => {
+      nodes.push(svgEl("path", { d: `M ${x} 56 C ${x} 88, ${stCenters[0]} 82, ${stCenters[0]} 120`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.5 }));
+    });
+    dests.forEach((d, i) => {
+      const p = destPos[i];
+      const srcX = d.source === "s1" ? stCenters[0] : d.source === "s2" ? stCenters[1] : stCenters[3];
+      const midY = p.row === 2 ? 224 : 212;
+      nodes.push(svgEl("path", { d: `M ${srcX} 180 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.4 }));
+    });
+    [239, 439, 639].forEach((x1) => {
+      nodes.push(svgEl("line", { x1, y1: 150, x2: x1 + 42, y2: 150, stroke: c.border, "stroke-width": 1.2, opacity: 0.6 }));
+    });
+
+    // Active Optical Fibers: Agents -> S1 Guard (ZERO round dots!)
+    streams.forEach((s, idx) => {
+      const col = tierColor(s.tier, c);
+      const ax = agXs[s.agentIdx];
+      const off = (idx - (streams.length - 1) / 2) * 8;
+      const d = `M ${ax} 56 C ${ax} 88, ${stCenters[0] + off} 82, ${stCenters[0] + off} 120`;
+      nodes.push(
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 5, opacity: s.idleDefault ? 0.08 : 0.15, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.7 : 2.1, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+      );
+    });
+
+    // Parallel Multi-Color Bus: S1 -> S2
+    s1ToS2Colors.forEach((col, ci) => {
+      const y = 150 + (ci - (s1ToS2Colors.length - 1) / 2) * 6;
+      nodes.push(
+        svgEl("line", { x1: 239, y1: y, x2: 281, y2: y, stroke: col, "stroke-width": 4.2, opacity: 0.15 }),
+        svgEl("line", { x1: 239, y1: y, x2: 281, y2: y, stroke: col, "stroke-width": 2, class: "fiber-line", style: `--dur:${(0.72 + ci * 0.1).toFixed(2)}s;` })
+      );
+    });
+
+    // Parallel Multi-Color Bus: S2 -> S3 -> S4
+    [439, 639].forEach((x1) => {
+      s2ToS4Colors.forEach((col, ci) => {
+        const y = 150 + (ci - (s2ToS4Colors.length - 1) / 2) * 6;
+        nodes.push(
+          svgEl("line", { x1, y1: y, x2: x1 + 42, y2: y, stroke: col, "stroke-width": 4.2, opacity: 0.15 }),
+          svgEl("line", { x1, y1: y, x2: x1 + 42, y2: y, stroke: col, "stroke-width": 2, class: "fiber-line", style: `--dur:${(0.75 + ci * 0.11).toFixed(2)}s;` })
+        );
+      });
+    });
+
+    // Active Optical Fibers: S1 (403 Rose) / S2 (Cache Emerald) / S4 (LLM Fleet) -> Layer 3
+    streams.forEach((s, idx) => {
+      const dIdx = destIndexById.get(s.destId);
+      if (dIdx === undefined) return;
+      const dest = dests[dIdx];
+      const p = destPos[dIdx];
+      const col = tierColor(dest.tier, c);
+      const srcX = dest.source === "s1"
+        ? stCenters[0]
+        : dest.source === "s2"
+          ? stCenters[1]
+          : stCenters[3] + (idx - (streams.length - 1) / 2) * 8;
+      const midY = p.row === 2 ? 224 : 212;
+      const d = `M ${srcX} 180 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`;
+      nodes.push(
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 5, opacity: s.idleDefault ? 0.08 : 0.15, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.8 : 2.2, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+      );
+    });
+
+    // Layer 1: Agent Nodes (clickable to fire live preset!)
+    AGENTS.forEach((ag, i) => {
+      const x = agXs[i];
+      const col = activeAgentColor.get(i);
+      const g = svgEl("g", { style: "cursor:pointer;" });
+      g.append(
+        svgEl("rect", { x: x - 68, y: 26, width: 136, height: 30, rx: 7, fill: col ? c.hover : c.card, stroke: col || c.border, "stroke-width": col ? 1.5 : 1 }),
+        svgEl("text", { x, y: 45, fill: col ? c.fg : c.muted, "font-size": 11.5, "font-weight": 600, "text-anchor": "middle" }, ag.label)
+      );
+      g.addEventListener("click", () => fireLiveAgentPreset(ag.key));
+      nodes.push(g);
+    });
+
+    // Layer 2: 4 CPU Control Plane Stations
+    const stationSpecs = [
+      { x: stXs[0], name: "S1 Guard", sub: hasBlock ? `403 Halt · ${ms[0].toFixed(1)}ms` : `Direct+Ind · ${ms[0].toFixed(1)}ms`, col: hasBlock ? c.rose : c.mint },
+      { x: stXs[1], name: "S2 Cache", sub: hasCache ? `HIT <1ms · $0` : `KV Prefix · ${ms[1].toFixed(1)}ms`, col: hasCache ? c.mint : c.sky },
+      { x: stXs[2], name: "S3 Trim", sub: `Crusher · ${ms[2].toFixed(1)}ms`, col: c.primary },
+      { x: stXs[3], name: "S4 Router", sub: `Conformal · ${ms[3].toFixed(1)}ms`, col: c.amber },
+    ];
+    stationSpecs.forEach((st) => {
+      nodes.push(
+        svgEl("rect", { x: st.x, y: 120, width: 158, height: 60, rx: 9, fill: c.card, stroke: st.col, "stroke-width": 1.4 }),
+        svgEl("text", { x: st.x + 79, y: 145, fill: c.fg, "font-size": 12, "font-weight": 700, "text-anchor": "middle" }, st.name),
+        svgEl("text", { x: st.x + 79, y: 165, fill: st.col, "font-size": 10.5, "text-anchor": "middle", class: "mono" }, st.sub)
+      );
+    });
+
+    // Layer 3: Dynamic LLM Fleet Cards (Auto-spaced, 11+ brand icons, ZERO overlap!)
+    dests.forEach((d, i) => {
+      const p = destPos[i];
+      const hitList = activeDestMap.get(i) || [];
+      const on = hitList.length > 0;
+      const col = tierColor(d.tier, c);
+      const x0 = p.cx - cardW / 2;
+
+      const fo = svgEl("foreignObject", { x: x0 + 9, y: p.topY + 10, width: 16, height: 16 });
+      const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+      iconBox.style.color = on ? col : c.muted;
+      iconBox.append(createIconSvg(d.brand, 15));
+      fo.append(iconBox);
+
+      const g = svgEl("g");
+      g.append(
+        svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 8, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.8 : 1 }),
+        fo,
+        svgEl("text", { x: x0 + 30, y: p.topY + 21, fill: on ? c.fg : c.muted, "font-size": 11, "font-weight": 600 }, d.label.slice(0, 17)),
+        svgEl("text", { x: x0 + 30, y: p.topY + 37, fill: on ? col : c.muted, "font-size": 9.8, class: "mono" }, d.sub)
+      );
+      if (on && !hitList[0].idleDefault) {
+        const badgeTxt = d.tier === "block" ? "HALT" : `${hitList.length}×`;
+        g.append(
+          svgEl("rect", { x: x0 + cardW - 35, y: p.topY + 27, width: 28, height: 14, rx: 4, fill: c.surface, stroke: col, "stroke-width": 0.9 }),
+          svgEl("text", { x: x0 + cardW - 21, y: p.topY + 37, fill: col, "font-size": 9, "font-weight": 700, "text-anchor": "middle", class: "mono" }, badgeTxt)
+        );
+      }
+      nodes.push(g);
+    });
+  } else {
+    // ------------------------------------------------------------------------
+    // HORIZONTAL COMPACT MODE (Auto 1-Column or 2-Column Dynamic Right Fleet!)
+    // ------------------------------------------------------------------------
+    const nDest = dests.length;
+    const twoCols = nDest > 6;
+    const col1Count = twoCols ? Math.ceil(nDest / 2) : nDest;
+    const col2Count = twoCols ? nDest - col1Count : 0;
+    const maxRows = Math.max(col1Count, col2Count, 5);
+    const W = twoCols ? 790 : 660;
+    const H = Math.max(256, maxRows * 42 + 24);
+    const midY = H / 2;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+    const destPos = dests.map((_, i) => {
+      const isCol2 = twoCols && i >= col1Count;
+      const idx = isCol2 ? i - col1Count : i;
+      const cnt = isCol2 ? col2Count : col1Count;
+      const cy = cnt === 1 ? midY : 28 + (idx * (H - 56)) / (cnt - 1);
+      return { x: isCol2 ? 626 : twoCols ? 464 : 494, cy, w: twoCols ? 152 : 156 };
+    });
+
+    const s4Right = 416;
+    const stX = [42, 134, 226, 338]; // S1, S2, S3 boxes (74px wide), S4 circle (cx=376, r=38)
+
+    // Input bus & horizontal connectors
+    const primaryCol = tierColor(streams[0].tier, c);
+    nodes.push(
+      svgEl("path", { d: `M 8 ${midY} L 42 ${midY}`, fill: "none", stroke: primaryCol, "stroke-width": 2.1, class: "fiber-line" }),
+      svgEl("line", { x1: 116, y1: midY, x2: 134, y2: midY, stroke: s1ToS2Colors[0] || c.border, "stroke-width": 1.8 }),
+      svgEl("line", { x1: 208, y1: midY, x2: 226, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.8 }),
+      svgEl("line", { x1: 300, y1: midY, x2: 338, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.8 })
+    );
+
+    // Idle & Active output wires (Zero round dots!)
+    dests.forEach((d, i) => {
+      const p = destPos[i];
+      const on = activeDestMap.has(i);
+      const col = tierColor(d.tier, c);
+      const pathD = d.source === "s1"
+        ? `M 79 ${midY + 30} C 79 ${p.cy}, ${p.x - 42} ${p.cy}, ${p.x} ${p.cy}`
+        : d.source === "s2"
+          ? `M 171 ${midY - 30} C 171 ${p.cy}, ${p.x - 42} ${p.cy}, ${p.x} ${p.cy}`
+          : `M ${s4Right} ${midY} C ${s4Right + 32} ${midY}, ${p.x - 36} ${p.cy}, ${p.x} ${p.cy}`;
+      if (on) {
+        nodes.push(svgEl("path", { d: pathD, fill: "none", stroke: col, "stroke-width": 4.8, opacity: 0.14 }));
+      }
+      nodes.push(svgEl("path", {
+        d: pathD,
+        fill: "none",
+        stroke: on ? col : c.border,
+        "stroke-width": on ? 2.1 : 1,
+        opacity: on ? 1 : 0.45,
+        class: on ? "fiber-line" : "",
+      }));
+    });
+
+    // S1, S2, S3 Boxes
+    [
+      { x: stX[0], name: "S1 Guard", sub: "Direct+Ind", val: ms[0], col: hasBlock ? c.rose : c.mint },
+      { x: stX[1], name: "S2 Cache", sub: "KV+Sem", val: ms[1], col: hasCache ? c.mint : c.sky },
+      { x: stX[2], name: "S3 Trim", sub: "Crusher", val: ms[2], col: c.primary },
+    ].forEach((st) => {
+      nodes.push(
+        svgEl("rect", { x: st.x, y: midY - 30, width: 74, height: 60, rx: 8, fill: c.card, stroke: st.col, "stroke-width": 1.4 }),
+        svgEl("text", { x: st.x + 37, y: midY - 10, fill: c.fg, "font-size": 10.5, "font-weight": 700, "text-anchor": "middle" }, st.name),
+        svgEl("text", { x: st.x + 37, y: midY + 4, fill: c.muted, "font-size": 8.8, "text-anchor": "middle", class: "mono" }, st.sub),
+        svgEl("text", { x: st.x + 37, y: midY + 20, fill: st.col, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(st.val).toFixed(1)}ms`)
+      );
+    });
+
+    // S4 Router Circle
+    nodes.push(
+      svgEl("circle", { cx: 377, cy: midY, r: 38, fill: c.card, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.6 }),
+      svgEl("text", { x: 377, y: midY - 8, fill: c.fg, "font-size": 10.5, "font-weight": 700, "text-anchor": "middle" }, "S4 Router"),
+      svgEl("text", { x: 377, y: midY + 6, fill: c.muted, "font-size": 8.5, "text-anchor": "middle", class: "mono" }, "Conformal"),
+      svgEl("text", { x: 377, y: midY + 20, fill: s2ToS4Colors[0] || c.muted, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(ms[3]).toFixed(1)}ms`)
+    );
+
+    // Dynamic Right-Side Destination Cards
+    dests.forEach((d, i) => {
+      const p = destPos[i];
+      const on = activeDestMap.has(i);
+      const col = tierColor(d.tier, c);
+      const fo = svgEl("foreignObject", { x: p.x + 7, y: p.cy - 8, width: 16, height: 16 });
+      const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+      iconBox.style.color = on ? col : c.muted;
+      iconBox.append(createIconSvg(d.brand, 15));
+      fo.append(iconBox);
+
+      nodes.push(
+        svgEl("rect", { x: p.x, y: p.cy - 16, width: p.w, height: 32, rx: 7, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.7 : 1 }),
+        fo,
+        svgEl("text", { x: p.x + 27, y: p.cy - 1, fill: on ? c.fg : c.muted, "font-size": 10.5, "font-weight": 600 }, d.label.slice(0, 17)),
+        svgEl("text", { x: p.x + 27, y: p.cy + 11, fill: on ? col : c.muted, "font-size": 9, class: "mono" }, d.sub)
+      );
+    });
+  }
 
   svg.replaceChildren(...nodes);
+  renderLiveLanesBar(c);
 }
+
+function renderLiveLanesBar(c) {
+  const bar = byId("liveLanesBar");
+  if (!bar) return;
+  const realStreams = state.activeStreams.filter((s) => !s.idleDefault);
+  bar.classList.toggle("hidden", realStreams.length === 0);
+  if (!realStreams.length) return;
+
+  bar.replaceChildren(
+    el("span", { className: "muted-label", text: `Active Lanes (${realStreams.length}):` }),
+    ...realStreams.map((s) => {
+      const col = tierColor(s.tier, c);
+      const dot = el("span", { className: "leg-dot" });
+      dot.style.background = col;
+      const msSpan = el("span", { text: `${num(s.ms).toFixed(1)}ms` });
+      msSpan.style.color = col;
+      return el("span", { className: "lane-pill" }, dot, `${s.agentName} -> `, el("strong", { text: s.modelLabel }), msSpan);
+    })
+  );
+}
+
+/* ============================================================================
+ * Subtle Multi-Color Ambient Dust + Waveform Canvas Backdrop
+ * ========================================================================== */
 
 function startBackdropCanvas() {
   cancelAnimationFrame(state.rafId);
   const canvas = byId("flowBackdropCanvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
+  if (!ctx) return;
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 10 || rect.height < 10) return;
 
@@ -406,62 +833,67 @@ function startBackdropCanvas() {
 
   const W = rect.width;
   const H = rect.height;
-  const mint = cssVar("--success") || "#34d399";
-  const primary = cssVar("--primary") || "#f4f4f5";
+  const c = themeColors();
   const isDark = state.theme === "dark";
+  const palette = [c.mint, c.sky, c.amber, c.rose, c.primary];
+  const reduceMotion = state.motionPaused || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
 
-  const pts = Array.from({ length: 24 }, () => ({
-    x: Math.random() * W,
-    y: Math.random() * H,
-    vx: 0.22 + Math.random() * 0.4,
-    vy: (Math.random() - 0.5) * 0.14,
-    r: 1 + Math.random() * 1.3,
-    a: 0.12 + Math.random() * 0.25,
+  const pts = Array.from({ length: 26 }, (_, i) => ({
+    x: ((i * 73) % 100) / 100 * W,
+    y: ((i * 41) % 100) / 100 * H,
+    vx: 0.18 + (i % 4) * 0.08,
+    vy: ((i % 3) - 1) * 0.08,
+    r: 1.0 + (i % 3) * 0.45,
+    color: palette[i % palette.length],
+    a: isDark ? 0.24 : 0.18,
   }));
   let phase = 0;
 
-  const tick = () => {
+  const drawFrame = () => {
     ctx.clearRect(0, 0, W, H);
-    phase += 0.032;
+    if (!reduceMotion) phase += 0.025;
 
-    // Gentle CPU telemetry heartbeat waveform along bottom
+    // Gentle CPU telemetry waveform along bottom edge
     ctx.beginPath();
-    for (let x = 0; x <= W; x += 5) {
-      const spike = Math.exp(-Math.pow((((x * 0.03 - phase * 1.2) % 9) + 9) % 9 - 4.5, 2) * 4) * 16;
-      const y = H - 14 - Math.sin(x * 0.04 + phase) * 2.2 - spike;
+    for (let x = 0; x <= W; x += 6) {
+      const wave = Math.sin(x * 0.02 + phase) * 2.8 + Math.sin(x * 0.05 - phase * 1.2) * 1.4;
+      const y = H - 12 + wave;
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = mint;
-    ctx.globalAlpha = isDark ? 0.22 : 0.20;
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = c.mint;
+    ctx.globalAlpha = isDark ? 0.2 : 0.18;
+    ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Subtle floating optical dust
+    // Subtle multi-color optical dust
     for (const pt of pts) {
-      pt.x += pt.vx;
-      pt.y += pt.vy;
-      if (pt.x > W + 4) pt.x = -4;
-      if (pt.y < 0) pt.y = H;
-      if (pt.y > H) pt.y = 0;
+      if (!reduceMotion) {
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        if (pt.x > W + 4) pt.x = -4;
+        if (pt.y < 0) pt.y = H;
+        if (pt.y > H) pt.y = 0;
+      }
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
-      ctx.fillStyle = pt.r > 1.9 ? mint : primary;
-      ctx.globalAlpha = isDark ? pt.a : pt.a * 0.55;
+      ctx.fillStyle = pt.color;
+      ctx.globalAlpha = pt.a;
       ctx.fill();
     }
     ctx.globalAlpha = 1;
-    state.rafId = requestAnimationFrame(tick);
+    if (!reduceMotion) state.rafId = requestAnimationFrame(drawFrame);
   };
-  state.rafId = requestAnimationFrame(tick);
+  drawFrame();
 }
 
-async function fireLiveAgentPreset(presetKey) {
+async function fireLiveAgentPreset(presetKey, { silentRefresh = false } = {}) {
   const preset = PRESETS[presetKey];
   if (!preset) return;
 
+  const agIdx = Math.max(0, AGENTS.findIndex((a) => a.key === presetKey));
   document.querySelectorAll(".agent-btn").forEach((b) => b.classList.toggle("active", b.dataset.fire === presetKey));
   const lbl = byId("deckActiveLabel");
-  if (lbl) lbl.textContent = `Running live request for ${preset.label} through /v1/chat/completions...`;
+  if (lbl && !silentRefresh) lbl.textContent = `Dispatching live request for ${preset.label} through /v1/chat/completions...`;
 
   const messages = [];
   if (preset.context) messages.push({ role: "tool", tool_call_id: "deck_ctx", content: preset.context });
@@ -474,30 +906,278 @@ async function fireLiveAgentPreset(presetKey) {
       body: JSON.stringify({ model: "neurogate-auto", messages, stream: false }),
     });
     const tier = res.headers.get("X-NeuroGate-Route") || (res.status === 403 ? "blocked" : "cheap_cloud");
+    const provider = res.headers.get("X-NeuroGate-Provider") || "";
     const model = res.headers.get("X-NeuroGate-Model") || (res.status === 403 ? "403 Interlock" : "routed");
     const guard = res.headers.get("X-NeuroGate-Guardrail") || (res.status === 403 ? "BLOCK" : "ALLOW");
     const cacheHit = res.headers.get("X-NeuroGate-Cache-Hit") === "true";
     const ctrlMs = num(res.headers.get("X-NeuroGate-Control-Ms"), 4.2);
 
-    const rail = railFromRecord(tier, guard, cacheHit);
-    state.flow = {
-      presetKey,
-      agentName: preset.label,
-      rail,
-      modelLabel: model,
-      stationMs: rail === "block"
-        ? [ctrlMs, 0, 0, 0]
-        : rail === "cache"
-          ? [+(ctrlMs * 0.6).toFixed(1), +(ctrlMs * 0.4).toFixed(1), 0, 0]
-          : [+(ctrlMs * 0.34).toFixed(1), +(ctrlMs * 0.08).toFixed(1), +(ctrlMs * 0.28).toFixed(1), +(ctrlMs * 0.30).toFixed(1)],
-    };
+    const destId = resolveDestIdForEvent(provider, tier, guard, cacheHit);
+    const normTier = guard === "BLOCK" ? "block" : cacheHit ? "cache" : tier;
+    pushLiveStream({ agentIdx: agIdx, agentName: preset.label, destId, modelLabel: model, tier: normTier, ms: ctrlMs });
+
     if (lbl) lbl.textContent = `${preset.label} -> ${model} (${ctrlMs.toFixed(1)} ms CPU · ${guard})`;
     renderSignalFlowSvg();
-    loadMetrics();
-    loadAudit();
+    if (!silentRefresh) {
+      loadMetrics();
+      loadAudit();
+    }
   } catch (err) {
     showToast(`Signal fire failed: ${err.message}`, "error");
   }
+}
+
+async function runConcurrentBurst() {
+  const btn = byId("btnBurstDemo");
+  if (btn) btn.disabled = true;
+  const lbl = byId("deckActiveLabel");
+  if (lbl) lbl.textContent = "Firing 4 real concurrent agent requests across Stations 1–4...";
+  try {
+    // Fire Codex twice first if needed or fire 4 distinct live presets in parallel!
+    await Promise.all([
+      fireLiveAgentPreset("querylens_sql", { silentRefresh: true }),
+      fireLiveAgentPreset("securedoc_legal", { silentRefresh: true }),
+      fireLiveAgentPreset("codex_cache", { silentRefresh: true }),
+      fireLiveAgentPreset("indirect_injection", { silentRefresh: true }),
+    ]);
+    if (lbl) lbl.textContent = `Concurrent burst complete (${state.activeStreams.length} parallel lanes active)`;
+    loadMetrics();
+    loadAudit();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ============================================================================
+ * 3 Silky In-Place Telemetry Charts (Cost Burn, Token Economy, Station Latency)
+ * Updates purely in-place on hover — ZERO DOM teardown!
+ * ========================================================================== */
+
+function buildSpendSeriesFromAudit() {
+  const recs = [...state.auditRecords].reverse();
+  if (!recs.length) {
+    return {
+      isLive: false,
+      items: [
+        { label: "QL-SQL", baseline: 0.012, actual: 0.0038, reqs: 1 },
+        { label: "Legal", baseline: 0.018, actual: 0.0061, reqs: 1 },
+        { label: "Cache", baseline: 0.009, actual: 0.0000, reqs: 1 },
+        { label: "PII", baseline: 0.015, actual: 0.0049, reqs: 1 },
+        { label: "Attack", baseline: 0.011, actual: 0.0000, reqs: 1 },
+      ],
+    };
+  }
+  // Group into up to 7 recent buckets so chart stays crisp whether 3 or 300 requests exist
+  const bucketCount = Math.min(7, recs.length);
+  const perBucket = Math.ceil(recs.length / bucketCount);
+  const items = [];
+  for (let i = 0; i < recs.length; i += perBucket) {
+    const slice = recs.slice(i, i + perBucket);
+    const baseline = slice.reduce((acc, r) => acc + Math.max(num(r.baseline_cost_usd), num(r.cost_usd) + num(r.cost_saved_usd)), 0);
+    const actual = slice.reduce((acc, r) => acc + num(r.cost_usd), 0);
+    const label = slice.length === 1 ? fmtTime(slice[0].timestamp).slice(0, 5) : `#${i + 1}-${i + slice.length}`;
+    items.push({ label, baseline: Math.max(baseline, actual, 0.0001), actual, reqs: slice.length });
+  }
+  return { isLive: true, items: items.slice(-7) };
+}
+
+function buildTokenSegments() {
+  const k = state.metrics?.kpis;
+  const rawTotal = num(k?.total_tokens_raw, 0);
+  if (rawTotal > 0 && state.auditRecords.length > 0) {
+    const cacheTok = state.auditRecords.filter((r) => r.cache_hit).reduce((a, r) => a + num(r.tokens_in_raw), 0);
+    const trimTok = Math.max(0, num(k.total_tokens_saved, 0));
+    const optTok = Math.max(0, num(k.total_tokens_opt, 0));
+    const prefixRate = clamp(num(k.prefix_hit_rate, 0), 0, 1);
+    const prefixTok = Math.round(optTok * prefixRate * 0.45);
+    const billedTok = Math.max(0, optTok - prefixTok);
+    const denom = Math.max(1, cacheTok + trimTok + prefixTok + billedTok);
+    const pct = (v) => Math.max(v > 0 ? 4 : 0, Math.round((v / denom) * 100));
+    return {
+      isLive: true,
+      optPct: Math.round(((denom - billedTok) / denom) * 100),
+      segments: [
+        { key: "cache", label: "Semantic Cache ($0)", pct: pct(cacheTok), toks: fmtInt(cacheTok), desc: "Answered directly from L1/L2 SemanticCache (<1ms, $0 upstream)." },
+        { key: "crusher", label: "SmartCrusher & Tool Trim", pct: pct(trimTok), toks: fmtInt(trimTok), desc: "Deterministic JSON table crushing, null stripping & BM25 tool pruning." },
+        { key: "prefix", label: "KV Prefix Cache Aligned", pct: pct(prefixTok), toks: fmtInt(prefixTok), desc: "CacheAligner keeps static prompt prefix byte-identical for 50–90% KV discount." },
+        { key: "billed", label: "Net Billed Tokens", pct: Math.max(4, pct(billedTok)), toks: fmtInt(billedTok), desc: "Remaining optimized tokens sent to upstream LLM providers." },
+      ],
+    };
+  }
+  return {
+    isLive: false,
+    optPct: 79,
+    segments: [
+      { key: "cache", label: "Semantic Cache ($0)", pct: 22, toks: "Ref", desc: "Instant <1ms cache hits costing $0 (live updates automatically on traffic)." },
+      { key: "crusher", label: "SmartCrusher & Tool Trim", pct: 39, toks: "119,831", desc: "Verified Spike A held-out token savings across QueryLens & SecureDoc-AI." },
+      { key: "prefix", label: "KV Prefix Cache Aligned", pct: 18, toks: "97.8% hit", desc: "CacheAligner preserves static system prefix for provider KV cache hits." },
+      { key: "billed", label: "Net Billed Tokens", pct: 21, toks: "Ref", desc: "Net tokens remaining after Control Plane compression." },
+    ],
+  };
+}
+
+function buildLatencySamples() {
+  const recs = [...state.auditRecords].slice(0, 7).reverse();
+  const st = state.stationMs;
+  const stSum = Math.max(0.1, st[0] + st[1] + st[2] + st[3]);
+  const r1 = st[0] / stSum, r2 = st[1] / stSum, r3 = st[2] / stSum, r4 = st[3] / stSum;
+
+  if (!recs.length) {
+    return {
+      isLive: false,
+      items: [
+        { id: "QL-1", s1: 2.1, s2: 0.4, s3: 1.5, s4: 2.0 },
+        { id: "SD-2", s1: 2.9, s2: 0.5, s3: 2.2, s4: 2.4 },
+        { id: "CX-3", s1: 1.6, s2: 0.5, s3: 0.0, s4: 0.0 },
+        { id: "CC-4", s1: 2.5, s2: 0.4, s3: 1.9, s4: 2.2 },
+        { id: "ATK-5", s1: 4.1, s2: 0.0, s3: 0.0, s4: 0.0 },
+      ],
+    };
+  }
+  return {
+    isLive: true,
+    items: recs.map((r, idx) => {
+      const tot = num(r.control_ms, 2.0);
+      const id = `#${state.auditRecords.length - recs.length + idx + 1}`;
+      if (r.guardrail_action === "BLOCK") return { id, s1: +tot.toFixed(1), s2: 0, s3: 0, s4: 0 };
+      if (r.cache_hit) return { id, s1: +(tot * 0.65).toFixed(1), s2: +(tot * 0.35).toFixed(1), s3: 0, s4: 0 };
+      return {
+        id,
+        s1: +(tot * r1).toFixed(1),
+        s2: +(tot * r2).toFixed(1),
+        s3: +(tot * r3).toFixed(1),
+        s4: +(tot * r4).toFixed(1),
+      };
+    }),
+  };
+}
+
+function renderTelemetryCharts() {
+  const c = themeColors();
+
+  // 1. Cost Burn vs Saved
+  const spendData = buildSpendSeriesFromAudit();
+  const spendHost = byId("spendBarsHost");
+  if (spendHost) {
+    byId("spendSourceTag").textContent = spendData.isLive ? "Live" : "Preview";
+    const maxBase = Math.max(...spendData.items.map((d) => d.baseline), 0.0001);
+    const cols = spendData.items.map((d, i) => {
+      const baseBar = el("div", { className: "bar-base" });
+      baseBar.style.height = `${Math.max(8, Math.round((d.baseline / maxBase) * 100))}%`;
+      const actBar = el("div", { className: "bar-actual" });
+      actBar.style.height = `${d.actual <= 0 ? 3 : Math.max(6, Math.round((d.actual / maxBase) * 100))}%`;
+      const col = el(
+        "div",
+        { className: "bar-col", dataset: { idx: i } },
+        el("div", { className: "bar-pair" }, baseBar, actBar),
+        el("span", { className: "bar-lbl mono", text: d.label })
+      );
+      col.addEventListener("pointerenter", () => updateSpendReadout(spendData.items, i));
+      return col;
+    });
+    spendHost.replaceChildren(...cols);
+    const activeIdx = clamp(state.charts.spendIdx, 0, spendData.items.length - 1);
+    updateSpendReadout(spendData.items, activeIdx);
+  }
+
+  // 2. Token Economy Breakdown
+  const tokData = buildTokenSegments();
+  const track = byId("tokenBarTrack");
+  const leg = byId("tokenLegendList");
+  if (track && leg) {
+    byId("tokenSourceTag").textContent = tokData.isLive ? "Live" : "Spike A Ref";
+    byId("tokenOptBadge").textContent = `${tokData.optPct}% Optimized`;
+    const colorMap = { cache: c.mint, crusher: c.sky, prefix: c.amber, billed: c.borderStrong };
+
+    track.replaceChildren(
+      ...tokData.segments.map((s) => {
+        const slice = el("div", { className: "seg-slice", dataset: { seg: s.key } });
+        slice.style.width = `${Math.max(2, s.pct)}%`;
+        slice.style.background = colorMap[s.key];
+        slice.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
+        return slice;
+      })
+    );
+
+    leg.replaceChildren(
+      ...tokData.segments.map((s) => {
+        const sw = el("span", { className: "seg-swatch" });
+        sw.style.background = colorMap[s.key];
+        const row = el(
+          "div",
+          { className: "seg-row", dataset: { seg: s.key } },
+          el("span", { className: "seg-row-left" }, sw, s.label),
+          el("span", { className: "mono fw-600" }, `${s.pct}% `, el("span", { className: "muted-label", text: `(${s.toks})` }))
+        );
+        row.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
+        return row;
+      })
+    );
+    updateTokenReadout(tokData.segments, state.charts.tokenSeg);
+  }
+
+  // 3. Station Latency vs 30ms SLA
+  const latData = buildLatencySamples();
+  const latHost = byId("latBarsHost");
+  if (latHost) {
+    byId("latSourceTag").textContent = latData.isLive ? "Live" : "Bench Ref";
+    const maxMs = Math.max(SLA_MS, ...latData.items.map((d) => d.s1 + d.s2 + d.s3 + d.s4));
+    const cols = latData.items.map((d, i) => {
+      const px = (v) => `${v > 0 ? Math.max(3, Math.round((v / maxMs) * 76)) : 0}px`;
+      const s1 = el("div", { className: "lat-s1" }); s1.style.height = px(d.s1);
+      const s2 = el("div", { className: "lat-s2" }); s2.style.height = px(d.s2);
+      const s3 = el("div", { className: "lat-s3" }); s3.style.height = px(d.s3);
+      const s4 = el("div", { className: "lat-s4" }); s4.style.height = px(d.s4);
+      const col = el(
+        "div",
+        { className: "bar-col", dataset: { idx: i } },
+        el("div", { className: "lat-stack" }, s1, s2, s3, s4),
+        el("span", { className: "bar-lbl mono", text: d.id })
+      );
+      col.addEventListener("pointerenter", () => updateLatReadout(latData.items, i));
+      return col;
+    });
+    latHost.replaceChildren(...cols);
+    const activeIdx = clamp(state.charts.latIdx, 0, latData.items.length - 1);
+    updateLatReadout(latData.items, activeIdx);
+  }
+}
+
+function updateSpendReadout(items, idx) {
+  state.charts.spendIdx = idx;
+  const sp = items[idx];
+  if (!sp) return;
+  const saved = Math.max(0, sp.baseline - sp.actual);
+  const pct = sp.baseline > 0 ? Math.round((saved / sp.baseline) * 100) : 0;
+  byId("spendPctBadge").textContent = `-${pct}%`;
+  byId("spendLeft").textContent = `${sp.label} (${sp.reqs} req)`;
+  const right = byId("spendRight");
+  right.replaceChildren(
+    "Act ",
+    el("strong", { text: fmtUsd(sp.actual) }),
+    " · ",
+    el("strong", { className: "text-success", text: `Saved ${fmtUsd(saved)}` })
+  );
+  byId("spendBarsHost")?.querySelectorAll(".bar-col").forEach((col, i) => col.classList.toggle("is-active", i === idx));
+}
+
+function updateTokenReadout(segments, key) {
+  state.charts.tokenSeg = key;
+  const seg = segments.find((s) => s.key === key) || segments[1];
+  if (seg) byId("tokenSegDesc").textContent = seg.desc;
+  byId("tokenBarTrack")?.querySelectorAll(".seg-slice").forEach((elSlice) => elSlice.classList.toggle("is-active", elSlice.dataset.seg === key));
+  byId("tokenLegendList")?.querySelectorAll(".seg-row").forEach((elRow) => elRow.classList.toggle("is-active", elRow.dataset.seg === key));
+}
+
+function updateLatReadout(items, idx) {
+  state.charts.latIdx = idx;
+  const d = items[idx];
+  if (!d) return;
+  const tot = +(d.s1 + d.s2 + d.s3 + d.s4).toFixed(1);
+  byId("latTotBadge").textContent = `${tot} ms`;
+  byId("latLeft").textContent = d.id;
+  byId("latRight").textContent = `S1 ${d.s1} · S2 ${d.s2} · S3 ${d.s3} · S4 ${d.s4} ms`;
+  byId("latBarsHost")?.querySelectorAll(".bar-col").forEach((col, i) => col.classList.toggle("is-active", i === idx));
 }
 
 /* ============================================================================
@@ -551,7 +1231,7 @@ function initTabs() {
 }
 
 /* ============================================================================
- * Overview Metrics, Bandit Table, Policy & Copy Controls
+ * Overview Metrics, Bandit Table, Policy & Models List
  * ========================================================================== */
 
 function toneForStatus(s) {
@@ -643,7 +1323,7 @@ function renderMetrics(data) {
   byId("kpiBlockedCount").textContent = fmtInt(k.blocked_count);
   byId("kpiLocalSub").textContent = `Local ${num(k.local_route_pct).toFixed(0)}%`;
 
-  byId("deckLatencySummary").textContent = `Control P95: ${fmtMs(p95)}`;
+  byId("deckLatencySummary").textContent = `P95: ${fmtMs(p95)}`;
   const sla = byId("kpiSlaPill");
   if (sla) {
     sla.dataset.state = p95 <= SLA_MS ? "pass" : "fail";
@@ -652,10 +1332,7 @@ function renderMetrics(data) {
 
   if (Array.isArray(data.stations) && data.stations.length >= 4) {
     const avgMs = data.stations.slice(0, 4).map((s) => num(s.avg_latency_ms));
-    if (avgMs.some((v) => v > 0)) {
-      state.flow.stationMs = avgMs;
-      renderSignalFlowSvg();
-    }
+    if (avgMs.some((v) => v > 0)) state.stationMs = avgMs;
   }
   if (data.bandit_providers) renderBandit(data.bandit_providers);
   if (data.config) {
@@ -667,6 +1344,8 @@ function renderMetrics(data) {
       txt.textContent = `Ready · ${fmtProfile(data.config.deployment_profile)}`;
     }
   }
+  renderSignalFlowSvg();
+  renderTelemetryCharts();
 }
 
 async function loadMetrics() {
@@ -681,11 +1360,20 @@ async function loadMetrics() {
   }
 }
 
-function saveConfigPatch(patch) {
+async function loadModelsList() {
+  try {
+    const data = await fetchJson("/v1/models");
+    const listEl = byId("pgModelList");
+    if (!listEl || !Array.isArray(data.data)) return;
+    listEl.replaceChildren(...data.data.map((m) => el("option", { value: m.id })));
+  } catch { /* ignore */ }
+}
+
+function saveConfigPatch(patch, immediate = false) {
   const lbl = byId("configSaveState");
   if (lbl) lbl.textContent = "Saving...";
   clearTimeout(state.configTimer);
-  state.configTimer = setTimeout(async () => {
+  const run = async () => {
     try {
       const res = await fetchJson("/api/config", {
         method: "POST",
@@ -698,10 +1386,18 @@ function saveConfigPatch(patch) {
       if (lbl) lbl.textContent = "Error";
       showToast(`Config failed: ${err.message}`, "error");
     }
-  }, 160);
+  };
+  if (immediate) run();
+  else state.configTimer = setTimeout(run, 160);
 }
 
 function initControls() {
+  applyDeckLayout(state.deckLayout, false);
+  byId("btnLayoutVertical")?.addEventListener("click", () => applyDeckLayout("vertical", true));
+  byId("btnLayoutHorizontal")?.addEventListener("click", () => applyDeckLayout("horizontal", true));
+  byId("btnBurstDemo")?.addEventListener("click", runConcurrentBurst);
+  byId("btnMotionToggle")?.addEventListener("click", toggleMotionPause);
+
   const slider = byId("cfgCostQualitySlider");
   const out = byId("cfgCostQualityValue");
   slider?.addEventListener("input", () => {
@@ -736,7 +1432,7 @@ function initControls() {
 }
 
 /* ============================================================================
- * Tab 2: Live Playground
+ * Tab 2: Live Playground (with Dynamic Custom Model Input)
  * ========================================================================== */
 
 function updateTokenEstimate() {
@@ -830,6 +1526,7 @@ async function runAnalyze() {
 async function runSend() {
   const prompt = (byId("pgUserPrompt")?.value || "").trim();
   const context = (byId("pgContextInput")?.value || "").trim();
+  const modelVal = (byId("pgModelInput")?.value || "neurogate-auto").trim() || "neurogate-auto";
   if (!prompt) return showToast("Enter a prompt first.", "error");
 
   const btn = byId("btnSend");
@@ -854,10 +1551,10 @@ async function runSend() {
     const res = await fetch("/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "neurogate-auto", messages, stream }),
+      body: JSON.stringify({ model: modelVal, messages, stream }),
     });
 
-    const hdrKeys = ["X-NeuroGate-Route", "X-NeuroGate-Provider", "X-NeuroGate-Tokens-Saved", "X-NeuroGate-Control-Ms", "X-NeuroGate-Cache-Hit"];
+    const hdrKeys = ["X-NeuroGate-Route", "X-NeuroGate-Provider", "X-NeuroGate-Model", "X-NeuroGate-Tokens-Saved", "X-NeuroGate-Control-Ms", "X-NeuroGate-Cache-Hit"];
     const chips = hdrKeys
       .map((k) => [k.replace("X-NeuroGate-", ""), res.headers.get(k)])
       .filter(([, v]) => v)
@@ -970,63 +1667,289 @@ function initPlayground() {
 }
 
 /* ============================================================================
- * Tab 3: Benchmarks (Spike A, ML Router + Theme-Aware SVG Pareto, Spike B)
+ * Tab 3: Benchmarks — 60fps Monotone-Spline Interactive Pareto (1-Line Footer)
  * ========================================================================== */
 
-function renderPareto(points, rec) {
-  const svg = byId("paretoSvg");
-  const cap = byId("paretoCaption");
-  if (!svg) return;
-
-  const border = cssVar("--border") || "#27272c";
-  const muted = cssVar("--muted") || "#9ca3af";
-  const primary = cssVar("--primary") || "#f4f4f5";
-  const mint = cssVar("--success") || "#34d399";
-  const bg = cssVar("--bg") || "#0a0a0b";
-
-  const W = 500, H = 230, padL = 46, padR = 16, padT = 18, padB = 34;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  const pts = (Array.isArray(points) ? points : [])
-    .map((p) => ({
-      x: clamp(num(p.cost_reduction_hybrid_gpu_pct ?? p.cost_saved_pct), 0, 100),
-      y: clamp(num(p.accuracy_retention_pct ?? p.quality_retention_pct), 0, 100),
-    }))
-    .toSorted((a, b) => a.x - b.x);
-
-  const yMin = pts.length ? Math.max(0, Math.floor((Math.min(...pts.map((p) => p.y), 90) - 5) / 5) * 5) : 50;
-  const mapX = (x) => padL + (x / 100) * plotW;
-  const mapY = (y) => padT + ((100 - y) / Math.max(1, 100 - yMin)) * plotH;
-
-  const nodes = [svgEl("title", { id: "paretoTitle" }, "Cost-Quality Pareto Frontier")];
-  for (let i = 0; i <= 4; i++) {
-    const val = yMin + ((100 - yMin) * i) / 4;
-    const y = mapY(val);
-    nodes.push(svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: border, "stroke-width": 1 }));
-    nodes.push(svgEl("text", { x: padL - 6, y: y + 3, fill: muted, "font-size": 10, "font-family": "JetBrains Mono, monospace", "text-anchor": "end" }, `${val.toFixed(0)}%`));
+function buildMonotoneSpline(pts) {
+  if (!pts.length) return { pathD: "", evalY: () => 0 };
+  if (pts.length === 1) return { pathD: `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`, evalY: () => pts[0].y };
+  const n = pts.length;
+  const dx = [], dy = [], m = [], c1 = [], c2 = [], c3 = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = Math.max(1e-4, pts[i + 1].x - pts[i].x);
+    dy[i] = pts[i + 1].y - pts[i].y;
+    m[i] = dy[i] / dx[i];
   }
-  for (let x = 0; x <= 100; x += 25) {
-    const px = mapX(x);
-    nodes.push(svgEl("line", { x1: px, y1: padT, x2: px, y2: H - padB, stroke: border, "stroke-width": 1 }));
-    nodes.push(svgEl("text", { x: px, y: H - padB + 14, fill: muted, "font-size": 10, "font-family": "JetBrains Mono, monospace", "text-anchor": "middle" }, `${x}%`));
-  }
-  nodes.push(svgEl("text", { x: padL + plotW / 2, y: H - 5, fill: muted, "font-size": 10, "font-family": "Inter, sans-serif", "text-anchor": "middle" }, "Cost Reduction (%)"));
-
-  if (95 >= yMin) {
-    const y95 = mapY(95);
-    nodes.push(svgEl("line", { x1: padL, y1: y95, x2: W - padR, y2: y95, stroke: mint, "stroke-width": 1, "stroke-dasharray": "4 4", opacity: 0.7 }));
-  }
-
-  if (pts.length) {
-    const poly = pts.map((p) => `${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`).join(" ");
-    nodes.push(svgEl("polyline", { points: poly, fill: "none", stroke: primary, "stroke-width": 2 }));
-    if (rec) {
-      const rx = mapX(num(rec.cost_reduction_hybrid_gpu_pct));
-      const ry = mapY(num(rec.accuracy_retention_pct));
-      nodes.push(svgEl("circle", { cx: rx, cy: ry, r: 5, fill: mint, stroke: bg, "stroke-width": 2 }));
-      if (cap) cap.textContent = `Operating point: -${num(rec.cost_reduction_hybrid_gpu_pct).toFixed(1)}% Hybrid GPU / -${num(rec.cost_reduction_cpu_only_pct).toFixed(1)}% CPU-Only cost at ${num(rec.accuracy_retention_pct).toFixed(1)}% accuracy.`;
+  c1[0] = m[0];
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) c1[i] = 0;
+    else {
+      const common = dx[i - 1] + dx[i];
+      c1[i] = (3 * common) / ((common + dx[i]) / m[i - 1] + (common + dx[i - 1]) / m[i]);
     }
   }
+  c1[n - 1] = m[n - 2];
+
+  let pathD = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i];
+    c2[i] = (3 * m[i] - 2 * c1[i] - c1[i + 1]) / h;
+    c3[i] = (c1[i] + c1[i + 1] - 2 * m[i]) / (h * h);
+    pathD += ` C ${(pts[i].x + h / 3).toFixed(2)} ${(pts[i].y + (c1[i] * h) / 3).toFixed(2)}, ${(pts[i + 1].x - h / 3).toFixed(2)} ${(pts[i + 1].y - (c1[i + 1] * h) / 3).toFixed(2)}, ${pts[i + 1].x.toFixed(2)} ${pts[i + 1].y.toFixed(2)}`;
+  }
+
+  const evalY = (x) => {
+    if (x <= pts[0].x) return pts[0].y;
+    if (x >= pts[n - 1].x) return pts[n - 1].y;
+    let lo = 0, hi = n - 2;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (x < pts[mid].x) hi = mid - 1;
+      else if (x > pts[mid + 1].x) lo = mid + 1;
+      else { lo = mid; break; }
+    }
+    const i = clamp(lo, 0, n - 2);
+    const dt = x - pts[i].x;
+    return pts[i].y + c1[i] * dt + c2[i] * dt * dt + c3[i] * dt * dt * dt;
+  };
+  return { pathD, evalY };
+}
+
+function mountInteractivePareto(rawPoints, rec) {
+  if (state.pareto.cleanup) state.pareto.cleanup();
+  const svg = byId("paretoSvg");
+  const footerTxt = byId("paretoFooterTxt");
+  const applyBtn = byId("btnApplyPareto");
+  if (!svg) return;
+
+  const c = themeColors();
+  const W = 540, H = 226, padL = 46, padR = 16, padT = 18, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+
+  // Deduplicate identical cost-cut coordinates cleanly so monotone spline is strictly ascending in x
+  const byHybridX = new Map();
+  (Array.isArray(rawPoints) ? rawPoints : []).forEach((p) => {
+    const hybrid = clamp(num(p.cost_reduction_hybrid_gpu_pct ?? p.cost_saved_pct), 0, 100);
+    const cpu = clamp(num(p.cost_reduction_cpu_only_pct, hybrid * 0.92), 0, 100);
+    const acc = clamp(num(p.accuracy_retention_pct ?? p.quality_retention_pct), 0, 100);
+    const item = {
+      t: num(p.threshold, 0.5),
+      hybrid,
+      cpu,
+      acc,
+      pgr: num(p.pgr_pct, 0),
+    };
+    const key = hybrid.toFixed(2);
+    if (!byHybridX.has(key) || (rec && Math.abs(item.t - num(rec.threshold, -1)) < 0.005)) {
+      byHybridX.set(key, item);
+    }
+  });
+  const pts = Array.from(byHybridX.values()).toSorted((a, b) => a.hybrid - b.hybrid);
+  state.pareto.points = pts;
+  if (!pts.length) return;
+
+  const recIdx = rec
+    ? Math.max(0, pts.findIndex((p) => Math.abs(p.t - num(rec.threshold, 0.6)) < 0.03))
+    : Math.floor(pts.length / 2);
+  state.pareto.selectedIdx = recIdx;
+
+  const yMin = Math.max(0, Math.floor((Math.min(...pts.map((p) => p.acc), 90) - 5) / 5) * 5);
+  const mx = (v) => padL + (v / 100) * plotW;
+  const my = (v) => padT + ((100 - v) / Math.max(1, 100 - yMin)) * plotH;
+
+  const hybridPts = pts.map((p) => ({ x: mx(p.hybrid), y: my(p.acc), raw: p }));
+  const cpuPts = pts.map((p) => ({ x: mx(p.cpu), y: my(p.acc), raw: p }));
+  const hybridSpline = buildMonotoneSpline(hybridPts);
+  const cpuSpline = buildMonotoneSpline(cpuPts);
+  const hybridAreaD = `${hybridSpline.pathD} L ${hybridPts[hybridPts.length - 1].x.toFixed(2)} ${(H - padB).toFixed(2)} L ${hybridPts[0].x.toFixed(2)} ${(H - padB).toFixed(2)} Z`;
+
+  const defs = svgEl("defs", {}, null,
+    svgEl("linearGradient", { id: "ngParetoGrad", x1: 0, y1: 0, x2: 0, y2: 1 }, null,
+      svgEl("stop", { offset: "0%", "stop-color": c.primary, "stop-opacity": 0.14 }),
+      svgEl("stop", { offset: "100%", "stop-color": c.primary, "stop-opacity": 0 })
+    )
+  );
+
+  const nodes = [svgEl("title", { id: "paretoTitle" }, "Interactive Cost-Quality Pareto Frontier"), defs];
+
+  for (let i = 0; i <= 4; i++) {
+    const val = yMin + ((100 - yMin) * i) / 4;
+    const y = my(val);
+    nodes.push(
+      svgEl("line", { x1: padL, y1: y, x2: W - padR, y2: y, stroke: c.border, "stroke-width": 1 }),
+      svgEl("text", { x: padL - 7, y: y + 3.5, fill: c.muted, "font-size": 10, class: "mono", "text-anchor": "end" }, `${val.toFixed(0)}%`)
+    );
+  }
+  for (let v = 0; v <= 100; v += 25) {
+    const x = mx(v);
+    nodes.push(
+      svgEl("line", { x1: x, y1: padT, x2: x, y2: H - padB, stroke: c.border, "stroke-width": 1 }),
+      svgEl("text", { x, y: H - padB + 14, fill: c.muted, "font-size": 10, class: "mono", "text-anchor": "middle" }, `${v}%`)
+    );
+  }
+  nodes.push(svgEl("text", { x: padL + plotW / 2, y: H - 3, fill: c.muted, "font-size": 10, "text-anchor": "middle" }, "Cost Reduction vs Frontier (%)"));
+
+  // 95% Quality Gate pinned on FAR LEFT so floating tooltip never collides with it!
+  if (95 >= yMin) {
+    const y95 = my(95);
+    nodes.push(
+      svgEl("line", { x1: padL, y1: y95, x2: W - padR, y2: y95, stroke: c.mint, "stroke-width": 1, "stroke-dasharray": "5 5", opacity: 0.68 }),
+      svgEl("text", { x: padL + 6, y: y95 + 12, fill: c.mint, "font-size": 9.8, class: "mono" }, "95% Quality Gate")
+    );
+  }
+
+  // Smooth Monotone Curves (ZERO static round dots along the curve!)
+  const areaPath = svgEl("path", { d: hybridAreaD, fill: "url(#ngParetoGrad)" });
+  const hybridPath = svgEl("path", { d: hybridSpline.pathD, fill: "none", stroke: c.primary, "stroke-width": 2.2, "stroke-linecap": "round" });
+  const cpuPath = svgEl("path", { d: cpuSpline.pathD, fill: "none", stroke: c.sky, "stroke-width": 1.8, "stroke-dasharray": "5 4", "stroke-linecap": "round" });
+  nodes.push(areaPath, hybridPath, cpuPath);
+
+  // 60fps LERP Crosshair + Diamond Reticle + Floating Pill
+  const crossV = svgEl("line", { x1: hybridPts[recIdx].x, y1: padT, x2: hybridPts[recIdx].x, y2: H - padB, stroke: c.mint, "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.85 });
+  const crossH = svgEl("line", { x1: padL, y1: hybridPts[recIdx].y, x2: W - padR, y2: hybridPts[recIdx].y, stroke: c.mint, "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.85 });
+  const reticle = svgEl("polygon", { points: "0,-5 5,0 0,5 -5,0", transform: `translate(${hybridPts[recIdx].x},${hybridPts[recIdx].y})`, fill: c.mint, stroke: c.bg, "stroke-width": 1.5 });
+  const tipTxt = svgEl("text", { x: 64, y: 14, fill: c.fg, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, "");
+  const tipGroup = svgEl("g", {}, null,
+    svgEl("rect", { x: 0, y: 0, width: 128, height: 21, rx: 5, fill: c.header, stroke: c.borderStrong, "stroke-width": 1 }),
+    tipTxt
+  );
+  nodes.push(svgEl("g", { class: "pareto-crosshair" }, null, crossV, crossH, reticle, tipGroup));
+
   svg.replaceChildren(...nodes);
+
+  const activeSeries = () => (state.pareto.mode === "cpu" ? { list: cpuPts, spline: cpuSpline } : { list: hybridPts, spline: hybridSpline });
+
+  function syncCurveMode() {
+    const showH = state.pareto.mode !== "cpu";
+    const showC = state.pareto.mode !== "hybrid";
+    areaPath.style.opacity = showH ? "1" : "0";
+    hybridPath.style.opacity = showH ? "1" : "0";
+    cpuPath.style.opacity = showC ? "1" : "0";
+    document.querySelectorAll("#paretoModeGroup .mode-btn").forEach((b) => {
+      const on = b.dataset.pmode === state.pareto.mode;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  let curX = activeSeries().list[state.pareto.selectedIdx].x;
+  let targetX = curX;
+  let nearestIdx = state.pareto.selectedIdx;
+  let rafId = null;
+
+  function renderCursorAt(xVal) {
+    const { list, spline } = activeSeries();
+    const cx = clamp(xVal, list[0].x, list[list.length - 1].x);
+    const cy = spline.evalY(cx);
+
+    let best = 0, bestDist = Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const d = Math.abs(list[i].x - cx);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    nearestIdx = best;
+    const p = pts[best];
+    const contCut = ((cx - padL) / plotW) * 100;
+    const contAcc = 100 - ((cy - padT) / plotH) * (100 - yMin);
+
+    crossV.setAttribute("x1", cx.toFixed(2));
+    crossV.setAttribute("x2", cx.toFixed(2));
+    crossH.setAttribute("y1", cy.toFixed(2));
+    crossH.setAttribute("y2", cy.toFixed(2));
+    reticle.setAttribute("transform", `translate(${cx.toFixed(2)},${cy.toFixed(2)})`);
+
+    const tipX = cx > W - 156 ? cx - 138 : cx + 10;
+    const tipY = clamp(cy - 25, padT + 2, H - padB - 24);
+    tipGroup.setAttribute("transform", `translate(${tipX.toFixed(2)},${tipY.toFixed(2)})`);
+    tipTxt.textContent = `t=${p.t.toFixed(2)} · -${contCut.toFixed(1)}% · ${contAcc.toFixed(1)}%`;
+
+    if (footerTxt) {
+      footerTxt.replaceChildren(
+        el("strong", { text: `t=${p.t.toFixed(2)}` }),
+        " · Hybrid ",
+        el("strong", { className: "text-success", text: `-${p.hybrid.toFixed(1)}%` }),
+        " · CPU ",
+        el("strong", { className: "text-sky", text: `-${p.cpu.toFixed(1)}%` }),
+        " · Acc ",
+        el("strong", { className: p.acc >= 95 ? "text-success" : "text-warning", text: `${p.acc.toFixed(1)}%` }),
+        " · PGR ",
+        el("strong", { text: `${p.pgr.toFixed(1)}%` })
+      );
+    }
+    if (applyBtn) {
+      const targetBias = clamp(Math.round((1 - p.t) * 20) / 20, 0, 1);
+      const isApplied = Math.abs(num(state.config.cost_quality_bias, 0.5) - targetBias) < 0.03;
+      applyBtn.textContent = isApplied ? `Applied (t=${p.t.toFixed(2)})` : `Apply t=${p.t.toFixed(2)}`;
+      applyBtn.className = isApplied ? "btn btn-compact btn-accent mono" : "btn btn-compact btn-primary mono";
+    }
+  }
+
+  function stepLerp() {
+    const diff = targetX - curX;
+    if (Math.abs(diff) < 0.25) {
+      curX = targetX;
+      renderCursorAt(curX);
+      rafId = null;
+      return;
+    }
+    curX += diff * 0.26;
+    renderCursorAt(curX);
+    rafId = requestAnimationFrame(stepLerp);
+  }
+
+  function setTarget(nx) {
+    const { list } = activeSeries();
+    targetX = clamp(nx, list[0].x, list[list.length - 1].x);
+    if (!rafId) rafId = requestAnimationFrame(stepLerp);
+  }
+
+  const onMove = (e) => {
+    const r = svg.getBoundingClientRect();
+    if (r.width > 0) setTarget(((e.clientX - r.left) / r.width) * W);
+  };
+  const onLeave = () => setTarget(activeSeries().list[state.pareto.selectedIdx].x);
+  const onClick = () => {
+    state.pareto.selectedIdx = nearestIdx;
+    setTarget(activeSeries().list[state.pareto.selectedIdx].x);
+  };
+
+  svg.addEventListener("pointermove", onMove);
+  svg.addEventListener("pointerleave", onLeave);
+  svg.addEventListener("click", onClick);
+
+  const modeHandlers = [];
+  document.querySelectorAll("#paretoModeGroup .mode-btn").forEach((btn) => {
+    const fn = () => {
+      state.pareto.mode = btn.dataset.pmode;
+      syncCurveMode();
+      setTarget(activeSeries().list[state.pareto.selectedIdx].x);
+    };
+    btn.addEventListener("click", fn);
+    modeHandlers.push([btn, fn]);
+  });
+
+  const onApply = () => {
+    state.pareto.selectedIdx = nearestIdx;
+    const p = pts[state.pareto.selectedIdx];
+    const targetBias = clamp(Math.round((1 - p.t) * 20) / 20, 0, 1);
+    saveConfigPatch({ cost_quality_bias: targetBias }, true);
+    renderConfig({ cost_quality_bias: targetBias });
+    renderCursorAt(curX);
+    showToast(`Applied Pareto operating point t=${p.t.toFixed(2)} (routing bias ${targetBias.toFixed(2)})`);
+  };
+  applyBtn?.addEventListener("click", onApply);
+
+  syncCurveMode();
+  renderCursorAt(curX);
+
+  state.pareto.cleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    svg.removeEventListener("pointermove", onMove);
+    svg.removeEventListener("pointerleave", onLeave);
+    svg.removeEventListener("click", onClick);
+    modeHandlers.forEach(([b, fn]) => b.removeEventListener("click", fn));
+    applyBtn?.removeEventListener("click", onApply);
+  };
 }
 
 async function loadBenchmarks() {
@@ -1079,10 +2002,19 @@ async function loadBenchmarks() {
         })
       );
 
-      byId("guardrailSummaryBar").textContent =
-        `Guardrail Recall ${(num(gr.combined_recall) * 100).toFixed(1)}% · Benign FPR ${(num(gr.benign_block_fpr) * 100).toFixed(2)}% · Full Control Plane P95 ${fmtMs(lat.full_control_plane_p95_ms)}`;
+      // Fixed key lookup: ml_control_plane_benchmark.json stores combined_injection_recall!
+      const recall = num(gr.combined_injection_recall ?? gr.combined_recall ?? gr.direct_injection_recall, 0);
+      const fpr = num(gr.benign_block_fpr, 0);
+      byId("guardrailSummaryBar").replaceChildren(
+        "Guardrail Recall ",
+        el("strong", { className: "text-success", text: `${(recall * 100).toFixed(1)}%` }),
+        " · Benign FPR ",
+        el("strong", { className: "text-success", text: `${(fpr * 100).toFixed(2)}%` }),
+        " · Full Control Plane P95 ",
+        el("strong", { text: fmtMs(lat.full_control_plane_p95_ms) })
+      );
       byId("paretoKpiInline").textContent = rec ? `PGR ${num(rec.pgr_pct).toFixed(1)}%` : "—";
-      renderPareto(rt.pareto?.pareto_curve || [], rec);
+      mountInteractivePareto(rt.pareto?.pareto_curve || [], rec);
     }
 
     if (data.spike_b) {
@@ -1143,6 +2075,7 @@ async function loadAudit() {
     const data = await fetchJson("/api/audit?limit=150");
     state.auditRecords = Array.isArray(data.records) ? data.records : [];
     renderAudit();
+    renderTelemetryCharts();
   } catch (err) {
     showToast(`Audit load failed: ${err.message}`, "error");
   }
@@ -1174,18 +2107,29 @@ function connectWs() {
         if (Array.isArray(msg.recent_audit)) {
           state.auditRecords = msg.recent_audit;
           renderAudit();
+          renderTelemetryCharts();
         }
       } else if (msg.type === "audit_event") {
         if (msg.record) {
           const r = msg.record;
           state.auditRecords = [r, ...state.auditRecords.filter((x) => x.request_id !== r.request_id)].slice(0, 500);
           renderAudit();
-          // Drive the live Optical Signal Deck directly from real incoming traffic!
-          state.flow.rail = railFromRecord(r.tier, r.guardrail_action, r.cache_hit);
-          state.flow.modelLabel = r.model_routed || r.provider || "routed";
+
+          const destId = resolveDestIdForEvent(r.provider, r.tier, r.guardrail_action, r.cache_hit);
+          const normTier = r.guardrail_action === "BLOCK" ? "block" : r.cache_hit ? "cache" : r.tier;
+          const agIdx = r.guardrail_action === "BLOCK" ? 4 : r.endpoint === "/v1/messages" ? 3 : r.cache_hit ? 2 : 0;
+          pushLiveStream({
+            agentIdx: agIdx,
+            agentName: r.endpoint === "/v1/messages" ? "Claude Code" : r.guardrail_action === "BLOCK" ? "RAG Attack" : "Live Agent",
+            destId,
+            modelLabel: r.model_routed || r.provider || "routed",
+            tier: normTier,
+            ms: r.control_ms,
+          });
           const lbl = byId("deckActiveLabel");
-          if (lbl) lbl.textContent = `Live ${r.endpoint} -> ${state.flow.modelLabel} (${fmtMs(r.control_ms)} CPU · ${r.guardrail_action})`;
+          if (lbl) lbl.textContent = `Live ${r.endpoint} -> ${r.model_routed || r.provider} (${fmtMs(r.control_ms)} CPU · ${r.guardrail_action})`;
           renderSignalFlowSvg();
+          renderTelemetryCharts();
         }
         if (msg.kpis || msg.bandit_providers) renderMetrics(msg);
       }
@@ -1204,12 +2148,20 @@ function init() {
   initControls();
   initPlayground();
 
-  byId("btnRefresh")?.addEventListener("click", () => {
+  const syncBtn = byId("btnRefresh");
+  syncBtn?.addEventListener("click", () => {
+    syncBtn.classList.remove("is-syncing");
+    void syncBtn.offsetWidth;
+    syncBtn.classList.add("is-syncing");
+    setTimeout(() => syncBtn.classList.remove("is-syncing"), 600);
+
     state.benchmarksLoaded = false;
     loadMetrics();
     loadAudit();
+    loadModelsList();
     if (state.activeTab === "benchmarks") loadBenchmarks();
   });
+
   byId("auditRouteFilter")?.addEventListener("change", renderAudit);
   byId("auditGuardrailFilter")?.addEventListener("change", renderAudit);
   byId("auditSearchInput")?.addEventListener("input", renderAudit);
@@ -1218,6 +2170,7 @@ function init() {
 
   loadMetrics();
   loadAudit();
+  loadModelsList();
   connectWs();
 }
 

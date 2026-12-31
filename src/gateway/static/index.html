@@ -7,18 +7,19 @@
   <script>
     (function () {
       try {
-        var saved = localStorage.getItem("neurogate-theme") || "dark";
-        document.documentElement.dataset.theme = saved;
-        document.querySelector('meta[name="color-scheme"]').content = saved;
+        var saved = localStorage.getItem("neurogate-theme");
+        var resolved = saved === "light" || saved === "dark" ? saved : "dark";
+        document.documentElement.dataset.theme = resolved;
+        document.querySelector('meta[name="color-scheme"]').content = saved || "dark";
       } catch (e) {
         document.documentElement.dataset.theme = "dark";
       }
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=4" />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
-  <script src="/static/app.js?v=4" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=5" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
+  <script src="/static/app.js?v=5" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -28,7 +29,7 @@
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand-wrap">
-          <!-- Logo #7: Neural Fork Star (inline SVG adapts seamlessly to Monochrome Titanium & Pure Paper) -->
+          <!-- Logo #7: Neural Fork Star -->
           <svg class="brand-logo" width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="ngHdrStar" x1="6" y1="14" x2="40" y2="54" gradientUnits="userSpaceOnUse">
@@ -59,8 +60,21 @@
           <span id="statusDot" class="dot" aria-hidden="true"></span>
           <span id="statusText">Connecting...</span>
         </span>
-        <button type="button" id="btnThemeToggle" class="btn btn-compact mono" aria-label="Toggle dark and light theme">Light</button>
-        <button type="button" id="btnRefresh" class="btn btn-compact">Refresh</button>
+        <button type="button" id="btnThemeToggle" class="icon-btn" aria-label="Switch to light theme" title="Toggle theme">
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.5" />
+            <path d="M12 2.5V5M12 19V21.5M4.9 4.9L6.7 6.7M17.3 17.3L19.1 19.1M2.5 12H5M19 12H21.5M4.9 19.1L6.7 17.3M17.3 6.7L19.1 4.9" />
+          </svg>
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8A6.8 6.8 0 0 0 20.2 14.8Z" />
+          </svg>
+        </button>
+        <button type="button" id="btnRefresh" class="icon-btn" aria-label="Sync live telemetry" title="Sync telemetry">
+          <svg class="icon-sync" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 11A8 8 0 0 0 6.3 5.3L4 7.5M4 4V7.5H7.5" />
+            <path d="M4 13A8 8 0 0 0 17.7 18.7L20 16.5M20 20V16.5H16.5" />
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -73,21 +87,46 @@
            ================================================================ -->
       <section id="view-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-overview">
         <div class="scroll-view">
-          <!-- HERO: Clean Optical Signal Flow + Live Economy -->
+          <!-- HERO: Dynamic 3-Tier Vertical / Horizontal Optical Signal Deck -->
           <section class="panel-box signal-deck" aria-labelledby="signalDeckHeading">
             <div class="panel-head">
               <div class="deck-head-left">
                 <h2 id="signalDeckHeading" class="panel-title">Optical Signal Deck</h2>
-                <span id="deckActiveLabel" class="mono muted-label">Click any agent preset to fire a live request through Stations 1–4</span>
+                <div class="semantic-legend mono" aria-label="Semantic rail color legend">
+                  <span class="leg-item"><span class="leg-dot" data-tier="cache" aria-hidden="true"></span>Cache $0</span>
+                  <span class="leg-item"><span class="leg-dot" data-tier="local" aria-hidden="true"></span>Local GPU</span>
+                  <span class="leg-item"><span class="leg-dot" data-tier="cheap" aria-hidden="true"></span>Cheap Cloud</span>
+                  <span class="leg-item"><span class="leg-dot" data-tier="frontier" aria-hidden="true"></span>Frontier</span>
+                  <span class="leg-item"><span class="leg-dot" data-tier="block" aria-hidden="true"></span>403 Halt</span>
+                </div>
               </div>
+
               <div class="deck-head-right mono">
+                <div class="segmented" role="group" aria-label="Signal Deck Orientation">
+                  <button type="button" id="btnLayoutVertical" class="mode-btn active" data-layout="vertical" aria-pressed="true">Vertical</button>
+                  <button type="button" id="btnLayoutHorizontal" class="mode-btn" data-layout="horizontal" aria-pressed="false">Horizontal</button>
+                </div>
+                <button type="button" id="btnBurstDemo" class="btn btn-compact" title="Fire 4 parallel live requests across all semantic rails">Test Burst</button>
+                <button type="button" id="btnMotionToggle" class="icon-btn icon-btn-sm" aria-label="Pause ambient motion" title="Pause ambient motion">
+                  <svg class="icon-pause" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </svg>
+                  <svg class="icon-play hidden" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="7,5 19,12 7,19" />
+                  </svg>
+                </button>
                 <span id="kpiSlaPill" class="sla-pill" data-state="pass">&lt;30ms SLA</span>
-                <span id="deckLatencySummary" class="muted-label">Control P95: 0.0 ms</span>
+                <span id="deckLatencySummary" class="muted-label">P95: 0.0 ms</span>
               </div>
             </div>
 
-            <div class="deck-grid">
-              <!-- Left: Live Agent Quick-Fire Triggers -->
+            <div class="deck-status-bar mono">
+              <span id="deckActiveLabel" class="muted-label">Click any agent workload or Test Burst to observe live routing across Stations 1–4</span>
+            </div>
+
+            <div id="deckBody" class="deck-body" data-layout="vertical">
+              <!-- Live Agent Quick-Fire Triggers -->
               <div class="agent-rail" role="group" aria-label="Test Agent Workloads">
                 <button type="button" class="agent-btn active" data-fire="querylens_sql">
                   <span class="agent-btn-left">
@@ -126,13 +165,16 @@
                 </button>
               </div>
 
-              <!-- Center: 4-Station Clean Technical Flow SVG + Waveform Canvas Backdrop -->
-              <div class="flow-stage">
-                <canvas id="flowBackdropCanvas" class="flow-canvas" aria-hidden="true"></canvas>
-                <svg id="signalFlowSvg" class="flow-svg" viewBox="0 0 660 252" role="img" aria-label="NeuroGate 4-station routing pipeline to LLM destinations"></svg>
+              <!-- Dynamic Multi-Stream Flow Stage (Grid + Subtle Canvas Backdrop + Pure SVG Fiber Flow) -->
+              <div class="flow-column">
+                <div class="flow-stage">
+                  <canvas id="flowBackdropCanvas" class="flow-canvas" aria-hidden="true"></canvas>
+                  <svg id="signalFlowSvg" class="flow-svg" viewBox="0 0 920 398" role="img" aria-label="NeuroGate dynamic multi-stream routing pipeline to active LLM fleet"></svg>
+                </div>
+                <div id="liveLanesBar" class="live-lanes-bar mono hidden" aria-label="Active concurrent routing lanes"></div>
               </div>
 
-              <!-- Right: Clean Semantic Economy Summary -->
+              <!-- Live Semantic Economy Summary -->
               <div class="economy-col">
                 <div class="econ-hero">
                   <div class="econ-row">
@@ -168,6 +210,57 @@
               </div>
             </div>
           </section>
+
+          <!-- LIVE 60FPS INTERACTIVE TELEMETRY CHARTS (Cost, Token Economy, Latency vs 30ms SLA) -->
+          <div class="telemetry-grid">
+            <section class="panel-box chart-card" aria-labelledby="chartSpendHeading">
+              <div class="chart-head">
+                <div class="chart-title-wrap">
+                  <h2 id="chartSpendHeading" class="panel-title">Cost Burn vs. Saved</h2>
+                  <span id="spendSourceTag" class="source-pill mono">Live</span>
+                </div>
+                <span id="spendPctBadge" class="mono text-success fw-600">—</span>
+              </div>
+              <div id="spendBarsHost" class="bar-plot" role="group" aria-label="Baseline cost versus actual NeuroGate cost"></div>
+              <div class="chart-footer mono">
+                <span id="spendLeft" class="muted-label">No requests yet</span>
+                <span id="spendRight">—</span>
+              </div>
+            </section>
+
+            <section class="panel-box chart-card" aria-labelledby="chartTokenHeading">
+              <div class="chart-head">
+                <div class="chart-title-wrap">
+                  <h2 id="chartTokenHeading" class="panel-title">Token Economy Breakdown</h2>
+                  <span id="tokenSourceTag" class="source-pill mono">Spike A Ref</span>
+                </div>
+                <span id="tokenOptBadge" class="mono text-success fw-600">—</span>
+              </div>
+              <div id="tokenBarTrack" class="seg-track" role="group" aria-label="Token optimization attribution"></div>
+              <div id="tokenLegendList" class="seg-legend"></div>
+              <div id="tokenSegDesc" class="chart-note">Hover any segment to inspect token attribution.</div>
+            </section>
+
+            <section class="panel-box chart-card" aria-labelledby="chartLatHeading">
+              <div class="chart-head">
+                <div class="chart-title-wrap">
+                  <h2 id="chartLatHeading" class="panel-title">Station Latency vs 30ms SLA</h2>
+                  <span id="latSourceTag" class="source-pill mono">Live</span>
+                </div>
+                <span id="latTotBadge" class="mono text-success fw-600">—</span>
+              </div>
+              <div class="lat-plot-wrap">
+                <div class="sla-guide-line" aria-hidden="true">
+                  <span class="mono">30ms SLA</span>
+                </div>
+                <div id="latBarsHost" class="bar-plot bar-plot-lat" role="group" aria-label="Per-station CPU control plane latency"></div>
+              </div>
+              <div class="chart-footer mono">
+                <span id="latLeft" class="muted-label">S1–S4 Breakdown</span>
+                <span id="latRight">—</span>
+              </div>
+            </section>
+          </div>
 
           <!-- LOWER 2-COLUMN SPLIT: Policy + Connect Agents | LLM Fleet & Bandit -->
           <div class="overview-grid">
@@ -269,6 +362,13 @@
             <div class="pane-header">
               <h2 class="pane-title">Request Composer</h2>
               <div class="meta-strip mono">
+                <label class="pg-model-wrap" for="pgModelInput">
+                  <span class="muted-label">Model</span>
+                  <input id="pgModelInput" list="pgModelList" class="text-input text-input-sm mono" value="neurogate-auto" aria-label="Target model or auto router" />
+                  <datalist id="pgModelList">
+                    <option value="neurogate-auto"></option>
+                  </datalist>
+                </label>
                 <span id="pgEstTokens">~0 tok</span>
               </div>
             </div>
@@ -398,7 +498,7 @@
       </section>
 
       <!-- ================================================================
-           TAB 3: BENCHMARKS
+           TAB 3: BENCHMARKS (60FPS Interactive Pareto + Compact 1-Line Footer)
            ================================================================ -->
       <section id="view-benchmarks" class="tab-panel" role="tabpanel" aria-labelledby="tab-benchmarks" hidden="until-found">
         <div class="scroll-view">
@@ -455,14 +555,24 @@
 
             <section class="panel-box" aria-labelledby="paretoHeading">
               <div class="panel-head">
-                <h2 id="paretoHeading" class="panel-title">Cost-Quality Pareto Frontier</h2>
-                <span id="paretoKpiInline" class="mono text-success">—</span>
+                <div class="deck-head-left">
+                  <h2 id="paretoHeading" class="panel-title">Cost-Quality Pareto Frontier</h2>
+                  <span id="paretoKpiInline" class="mono text-success fw-600">—</span>
+                </div>
+                <div id="paretoModeGroup" class="segmented mono" role="group" aria-label="Pareto Curve Series">
+                  <button type="button" class="mode-btn active" data-pmode="both" aria-pressed="true">Both</button>
+                  <button type="button" class="mode-btn" data-pmode="hybrid" aria-pressed="false">Hybrid GPU</button>
+                  <button type="button" class="mode-btn" data-pmode="cpu" aria-pressed="false">CPU-Only</button>
+                </div>
               </div>
               <figure class="pareto-figure">
-                <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 500 230" role="img" aria-labelledby="paretoTitle">
-                  <title id="paretoTitle">Cost-Quality Pareto Frontier</title>
+                <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 540 226" role="img" aria-labelledby="paretoTitle">
+                  <title id="paretoTitle">Interactive Cost-Quality Pareto Frontier</title>
                 </svg>
-                <figcaption id="paretoCaption" class="pareto-caption mono"></figcaption>
+                <figcaption class="pareto-footer mono">
+                  <span id="paretoFooterTxt" class="muted-label">Hover along curve to inspect calibrated thresholds</span>
+                  <button type="button" id="btnApplyPareto" class="btn btn-compact btn-primary mono">Apply t=0.60</button>
+                </figcaption>
               </figure>
             </section>
           </div>
