@@ -88,7 +88,8 @@ const state = {
   auditRecords: [],
   config: { cost_quality_bias: 0.5, output_policy: "balanced", pii_redaction_enabled: true, shadow_sample_rate: 0.05 },
   stationMs: [2.1, 0.4, 1.8, 2.0],
-  activeStreams: [], // Rolling live concurrent streams (up to 5 simultaneous)
+  activeStreams: [], // Deduplicated live streams keyed by requestId
+  pendingPreset: null,
   pareto: { mode: "both", selectedIdx: 0, points: [], cleanup: null },
   charts: { spendIdx: 0, tokenSeg: "crusher", latIdx: 0 },
   ws: null,
@@ -458,20 +459,38 @@ function resolveDestIdForEvent(provider, tier, guardrailAction, cacheHit) {
   return dests.find((d) => d.source === "s4")?.id || "semantic_cache";
 }
 
-function pushLiveStream({ agentIdx, agentName, destId, modelLabel, tier, ms }) {
+function pushLiveStream({ requestId, agentIdx, agentName, destId, modelLabel, tier, ms, replaceSingle = false }) {
   const now = Date.now();
-  // Only show concurrent parallel streams when requests genuinely arrive within 1.8s of each other
-  const fresh = state.activeStreams.filter((s) => now - s.ts < 1800 && !(s.agentIdx === agentIdx && s.destId === destId));
-  fresh.unshift({
+  const dests = buildDynamicDestinations();
+  const matchedDest = dests.find((d) => d.id === destId);
+  const canonicalTier = matchedDest ? matchedDest.tier : tier;
+  const entry = {
+    requestId: requestId || `local-${now}`,
     agentIdx: clamp(num(agentIdx, 0), 0, AGENTS.length - 1),
     agentName: agentName || AGENTS[0].label,
     destId,
     modelLabel: modelLabel || formatProviderName(destId),
-    tier,
+    tier: canonicalTier,
     ms: num(ms, 4.5),
     ts: now,
-    dur: `${(0.74 + (fresh.length % 3) * 0.12).toFixed(2)}s`,
-  });
+    dur: "0.80s",
+  };
+
+  // Deduplicate strictly by requestId so WS + fetch never double-draw the same request!
+  const existingIdx = state.activeStreams.findIndex((s) => s.requestId === entry.requestId);
+  if (existingIdx >= 0) {
+    state.activeStreams[existingIdx] = entry;
+    return;
+  }
+
+  if (replaceSingle) {
+    state.activeStreams = [entry];
+    return;
+  }
+
+  // Only stack multiple streams if distinct requestIds genuinely arrive concurrently (<1.2s)
+  const fresh = state.activeStreams.filter((s) => now - s.ts < 1200 && !(s.agentIdx === entry.agentIdx && s.destId === entry.destId));
+  fresh.unshift(entry);
   state.activeStreams = fresh.slice(0, 4);
 }
 
@@ -504,22 +523,26 @@ function renderSignalFlowSvg() {
 
   const activeAgentColor = new Map();
   const activeDestMap = new Map();
+  const resolvedStreams = [];
   streams.forEach((s) => {
     const dIdx = destIndexById.get(s.destId);
     if (dIdx === undefined) return;
-    const col = tierColor(dests[dIdx].tier, c);
+    const dest = dests[dIdx];
+    const col = tierColor(dest.tier, c); // Single canonical color source for entire wire!
+    const enriched = { ...s, dIdx, dest, col };
+    resolvedStreams.push(enriched);
     if (!activeAgentColor.has(s.agentIdx)) activeAgentColor.set(s.agentIdx, col);
     if (!activeDestMap.has(dIdx)) activeDestMap.set(dIdx, []);
-    activeDestMap.get(dIdx).push({ ...s, dIdx, col });
+    activeDestMap.get(dIdx).push(enriched);
   });
 
   const nodes = [];
   const ms = state.stationMs;
-  const hasBlock = streams.some((s) => s.destId === "block_403" && !s.idleDefault);
-  const hasCache = streams.some((s) => s.destId === "semantic_cache" && !s.idleDefault);
-  const s1ToS2Colors = [...new Set(streams.filter((s) => s.destId !== "block_403").map((s) => tierColor(s.tier, c)))];
-  const s2ToS4Streams = streams.filter((s) => s.destId !== "block_403" && s.destId !== "semantic_cache");
-  const s2ToS4Colors = [...new Set(s2ToS4Streams.map((s) => tierColor(s.tier, c)))];
+  const hasBlock = resolvedStreams.some((s) => s.destId === "block_403" && !s.idleDefault);
+  const hasCache = resolvedStreams.some((s) => s.destId === "semantic_cache" && !s.idleDefault);
+  const s1ToS2Colors = [...new Set(resolvedStreams.filter((s) => s.destId !== "block_403").map((s) => s.col))];
+  const s2ToS4Streams = resolvedStreams.filter((s) => s.destId !== "block_403" && s.destId !== "semantic_cache");
+  const s2ToS4Colors = [...new Set(s2ToS4Streams.map((s) => s.col))];
 
   if (state.deckLayout === "vertical") {
     // ------------------------------------------------------------------------
@@ -574,11 +597,11 @@ function renderSignalFlowSvg() {
       nodes.push(svgEl("line", { x1, y1: 125, x2: x1 + 44, y2: 125, stroke: c.border, "stroke-width": 1.1, opacity: 0.55 }));
     });
 
-    // Active Optical Fibers: Agents -> S1 Guard (ZERO round dots!)
-    streams.forEach((s, idx) => {
-      const col = tierColor(s.tier, c);
+    // Active Optical Fibers: Agents -> S1 Guard (ZERO round dots, 100% consistent color!)
+    resolvedStreams.forEach((s, idx) => {
+      const col = s.col;
       const ax = agXs[s.agentIdx];
-      const off = (idx - (streams.length - 1) / 2) * 7;
+      const off = (idx - (resolvedStreams.length - 1) / 2) * 7;
       const d = `M ${ax} 52 C ${ax} 76, ${stCenters[0] + off} 74, ${stCenters[0] + off} 100`;
       nodes.push(
         svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: s.idleDefault ? 0.08 : 0.14, "stroke-linecap": "round" }),
@@ -607,17 +630,15 @@ function renderSignalFlowSvg() {
     });
 
     // Active Optical Fibers: S1 (403 Rose) / S2 (Cache Emerald) / S4 (LLM Fleet) -> Layer 3
-    streams.forEach((s, idx) => {
-      const dIdx = destIndexById.get(s.destId);
-      if (dIdx === undefined) return;
-      const dest = dests[dIdx];
-      const p = destPos[dIdx];
-      const col = tierColor(dest.tier, c);
+    resolvedStreams.forEach((s, idx) => {
+      const dest = s.dest;
+      const p = destPos[s.dIdx];
+      const col = s.col;
       const srcX = dest.source === "s1"
         ? stCenters[0]
         : dest.source === "s2"
           ? stCenters[1]
-          : stCenters[3] + (idx - (streams.length - 1) / 2) * 7;
+          : stCenters[3] + (idx - (resolvedStreams.length - 1) / 2) * 7;
       const midY = p.row === 2 ? 184 : 176;
       const d = `M ${srcX} 150 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`;
       nodes.push(
@@ -719,7 +740,7 @@ function renderSignalFlowSvg() {
     const stX = [42, 134, 226, 338]; // S1, S2, S3 boxes (74px wide), S4 circle (cx=376, r=38)
 
     // Input bus & horizontal connectors
-    const primaryCol = tierColor(streams[0].tier, c);
+    const primaryCol = resolvedStreams[0]?.col || c.sky;
     nodes.push(
       svgEl("path", { d: `M 8 ${midY} L 42 ${midY}`, fill: "none", stroke: primaryCol, "stroke-width": 2.1, class: "fiber-line" }),
       svgEl("line", { x1: 116, y1: midY, x2: 134, y2: midY, stroke: s1ToS2Colors[0] || c.border, "stroke-width": 1.8 }),
@@ -873,6 +894,7 @@ async function fireLiveAgentPreset(presetKey) {
   if (!preset) return;
 
   const agIdx = Math.max(0, AGENTS.findIndex((a) => a.key === presetKey));
+  state.pendingPreset = { key: presetKey, agentIdx: agIdx, label: preset.label, ts: Date.now() };
   document.querySelectorAll(".agent-btn").forEach((b) => b.classList.toggle("active", b.dataset.fire === presetKey));
   const lbl = byId("deckActiveLabel");
   if (lbl) lbl.textContent = `Dispatching live request for ${preset.label} through /v1/chat/completions...`;
@@ -887,6 +909,7 @@ async function fireLiveAgentPreset(presetKey) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: "neurogate-auto", messages, stream: false }),
     });
+    const reqId = res.headers.get("X-NeuroGate-Request-Id") || "";
     const tier = res.headers.get("X-NeuroGate-Route") || (res.status === 403 ? "blocked" : "cheap_cloud");
     const provider = res.headers.get("X-NeuroGate-Provider") || "";
     const model = res.headers.get("X-NeuroGate-Model") || (res.status === 403 ? "403 Interlock" : "routed");
@@ -896,9 +919,19 @@ async function fireLiveAgentPreset(presetKey) {
 
     const destId = resolveDestIdForEvent(provider, tier, guard, cacheHit);
     const normTier = guard === "BLOCK" ? "block" : cacheHit ? "cache" : tier;
-    pushLiveStream({ agentIdx: agIdx, agentName: preset.label, destId, modelLabel: model, tier: normTier, ms: ctrlMs });
+    pushLiveStream({
+      requestId: reqId,
+      agentIdx: agIdx,
+      agentName: preset.label,
+      destId,
+      modelLabel: cacheHit ? "Semantic Cache" : model,
+      tier: normTier,
+      ms: ctrlMs,
+      replaceSingle: true,
+    });
 
-    if (lbl) lbl.textContent = `${preset.label} -> ${model} (${ctrlMs.toFixed(1)} ms CPU · ${guard})`;
+    const tag = guard === "BLOCK" ? "BLOCKED 403" : cacheHit ? "CACHE HIT · $0" : `${tier} · ${guard}`;
+    if (lbl) lbl.textContent = `${preset.label} -> ${cacheHit ? "Semantic Cache" : model} (${ctrlMs.toFixed(1)} ms CPU · ${tag})`;
     renderSignalFlowSvg();
     loadMetrics();
     loadAudit();
@@ -1480,6 +1513,10 @@ function renderAnalysis(data) {
 async function runAnalyze() {
   const prompt = (byId("pgUserPrompt")?.value || "").trim();
   const context = (byId("pgContextInput")?.value || "").trim();
+  const selVal = byId("pgModelSelect")?.value || "neurogate-auto";
+  const modelVal = selVal === "__custom__"
+    ? ((byId("pgCustomModelInput")?.value || "").trim() || "neurogate-auto")
+    : selVal;
   if (!prompt) return showToast("Enter a prompt first.", "error");
   const btn = byId("btnAnalyze");
   btn.disabled = true;
@@ -1488,6 +1525,7 @@ async function runAnalyze() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        model: modelVal,
         user_prompt: prompt,
         context: context || null,
         output_policy: state.config.output_policy,
@@ -2106,17 +2144,26 @@ function connectWs() {
 
           const destId = resolveDestIdForEvent(r.provider, r.tier, r.guardrail_action, r.cache_hit);
           const normTier = r.guardrail_action === "BLOCK" ? "block" : r.cache_hit ? "cache" : r.tier;
-          const agIdx = r.guardrail_action === "BLOCK" ? 4 : r.endpoint === "/v1/messages" ? 3 : r.cache_hit ? 2 : 0;
+          const pending = state.pendingPreset && Date.now() - state.pendingPreset.ts < 4000 ? state.pendingPreset : null;
+          const agIdx = pending
+            ? pending.agentIdx
+            : r.guardrail_action === "BLOCK" ? 4 : r.endpoint === "/v1/messages" ? 3 : r.cache_hit ? 2 : 0;
+          const agName = pending
+            ? pending.label
+            : r.endpoint === "/v1/messages" ? "Claude Code" : r.guardrail_action === "BLOCK" ? "RAG Attack" : "Live Agent";
           pushLiveStream({
+            requestId: r.request_id,
             agentIdx: agIdx,
-            agentName: r.endpoint === "/v1/messages" ? "Claude Code" : r.guardrail_action === "BLOCK" ? "RAG Attack" : "Live Agent",
+            agentName: agName,
             destId,
-            modelLabel: r.model_routed || r.provider || "routed",
+            modelLabel: r.cache_hit ? "Semantic Cache" : (r.model_routed || r.provider || "routed"),
             tier: normTier,
             ms: r.control_ms,
+            replaceSingle: Boolean(pending),
           });
           const lbl = byId("deckActiveLabel");
-          if (lbl) lbl.textContent = `Live ${r.endpoint} -> ${r.model_routed || r.provider} (${fmtMs(r.control_ms)} CPU · ${r.guardrail_action})`;
+          const tag = r.guardrail_action === "BLOCK" ? "BLOCKED 403" : r.cache_hit ? "CACHE HIT · $0" : `${r.tier} · ${r.guardrail_action}`;
+          if (lbl) lbl.textContent = `${agName} -> ${r.cache_hit ? "Semantic Cache" : (r.model_routed || r.provider)} (${fmtMs(r.control_ms)} CPU · ${tag})`;
           renderSignalFlowSvg();
           renderTelemetryCharts();
         }

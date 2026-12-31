@@ -142,6 +142,7 @@ class RuntimeConfigUpdate(BaseModel):
 class PlaygroundAnalyzeRequest(BaseModel):
     """Dry-run analysis payload accepted by `POST /api/playground/analyze`."""
 
+    model: str = "neurogate-auto"
     user_prompt: str
     context: str = ""
     system_prompt: str = ""

@@ -297,6 +297,10 @@ body {
   font-size: 12px;
   outline: none;
 }
+.select-input option, .select-input optgroup {
+  background: var(--card);
+  color: var(--fg);
+}
 .select-input:focus, .text-input:focus { border-color: var(--primary); }
 .text-input { inline-size: 210px; }
 .text-input-sm { inline-size: 165px; padding: 3px 7px; font-size: 11.5px; }

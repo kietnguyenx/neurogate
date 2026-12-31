@@ -437,3 +437,28 @@ def test_websocket_telemetry_snapshot_ping_and_live_audit_event(client: TestClie
         assert ev["type"] == "audit_event"
         assert ev["record"]["request_id"] == r.headers["X-NeuroGate-Request-Id"]
         assert ev["kpis"]["total_requests"] >= 1
+
+
+def test_explicit_model_selection_honored_in_playground_and_completions(client: TestClient) -> None:
+    # 1. Explicit frontier model in Playground Analyze
+    r_pg = client.post(
+        "/api/playground/analyze",
+        json={"model": "claude-sonnet-4-5", "user_prompt": "Hello world"},
+    )
+    assert r_pg.status_code == 200
+    rt = r_pg.json()["route"]
+    assert rt["selected_model"] == "claude-sonnet-4-5"
+    assert rt["tier"] == "frontier_cloud"
+
+    # 2. Explicit custom cheap model in /v1/chat/completions
+    r_chat = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "deepseek-chat",
+            "messages": [{"role": "user", "content": "Say hello cleanly"}],
+        },
+    )
+    assert r_chat.status_code == 200
+    assert r_chat.headers["X-NeuroGate-Model"] == "deepseek-chat"
+    assert r_chat.headers["X-NeuroGate-Route"] == "cheap_cloud"
+

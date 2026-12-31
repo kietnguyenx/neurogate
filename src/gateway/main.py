@@ -887,7 +887,7 @@ def playground_analyze(req: PlaygroundAnalyzeRequest) -> dict[str, Any]:
         overrides["pii_redaction_enabled"] = req.pii_redaction_enabled
 
     openai_payload: dict[str, Any] = {
-        "model": "neurogate-auto",
+        "model": (req.model or "neurogate-auto").strip() or "neurogate-auto",
         "messages": messages,
     }
     if req.tools:

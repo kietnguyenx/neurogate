@@ -492,16 +492,43 @@ class CostAwareRouter:
             tier = "frontier_cloud"
             profile_note = "high_difficulty->frontier_cloud"
 
-        # Respect explicit mock model requests cleanly while preserving difficulty & conformal decision
-        candidates = self._tier_candidates(tier)
-        cand_map = dict(candidates)
-        selected_provider = self.bandit.select_provider(list(cand_map.keys()))
-        selected_model = cand_map[selected_provider]
+        req_model = (requested_model or "").strip()
+        req_lower = req_model.lower()
+        explicit_pin = bool(req_model) and req_lower not in {"neurogate-auto", "auto"}
 
-        req_lower = (requested_model or "").lower()
         if req_lower.startswith(("mock/", "neurogate-demo")):
             selected_provider = "mock_local" if tier in {"local", "cheap_cloud"} else "mock_frontier"
             selected_model = "mock/local" if tier == "local" else ("mock/cheap" if tier == "cheap_cloud" else "mock/frontier")
+        elif explicit_pin:
+            # Respect explicit user/client model selection while preserving full Guardrail/Trim/Conformal telemetry
+            if any(k in req_lower for k in ("local", "specserve", "qwen", "ollama", "vllm")):
+                tier = "local"
+                selected_provider = "local_specserve"
+            elif any(k in req_lower for k in ("flash", "mini", "lite", "haiku", "nano", "small", "deepseek-chat", "llama-3", "grok-3-mini")):
+                tier = "cheap_cloud"
+                if "gemini" in req_lower:
+                    selected_provider = "gemini_flash_lite"
+                elif "gpt" in req_lower or "openai" in req_lower:
+                    selected_provider = "openai_mini"
+                else:
+                    selected_provider = "openrouter_frontier"
+            else:
+                tier = "frontier_cloud"
+                if "gemini" in req_lower:
+                    selected_provider = "gemini_pro"
+                elif "claude" in req_lower or "anthropic" in req_lower:
+                    selected_provider = "openrouter_frontier"
+                elif "gpt" in req_lower or "openai" in req_lower or req_lower.startswith(("o1", "o3", "o4")):
+                    selected_provider = "openai_frontier"
+                else:
+                    selected_provider = "openrouter_frontier"
+            selected_model = req_model
+            profile_note = f"explicit_model_pin->{selected_provider}"
+        else:
+            candidates = self._tier_candidates(tier)
+            cand_map = dict(candidates)
+            selected_provider = self.bandit.select_provider(list(cand_map.keys()))
+            selected_model = cand_map[selected_provider]
 
         # Cost estimation: optimized routed cost vs unoptimized frontier baseline cost
         in_raw = max(raw_tokens, opt_tokens, max(1, len(prompt_text) // 4))
