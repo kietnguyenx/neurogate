@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ng-star-grad" x1="6" y1="14" x2="40" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4f4f5"/>
+      <stop offset="100%" stop-color="#a1a1aa"/>
+    </linearGradient>
+    <linearGradient id="ng-mint-grad" x1="33" y1="5" x2="49" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded Titanium Favicon Backing for instant legibility on light & dark browser tabs -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#101012" stroke="#27272c" stroke-width="2"/>
+  <!-- Neural Fork Routing Traces (Local $0 Emerald + Cloud Silver) -->
+  <path d="M35 34H43L51 24M43 34L51 46" stroke="#71717a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="54" cy="22" r="4" fill="#34d399"/>
+  <circle cx="54" cy="48" r="4" fill="#a1a1aa"/>
+  <!-- Signature 4-Point AI Sparkle Star -->
+  <path d="M23 14Q25.2 31.8 41 34Q25.2 36.2 23 54Q20.8 36.2 5 34Q20.8 31.8 23 14Z" fill="url(#ng-star-grad)"/>
+  <path d="M23 26.5Q23.9 33.1 30 34Q23.9 34.9 23 41.5Q22.1 34.9 16 34Q22.1 33.1 23 26.5Z" fill="#101012"/>
+  <!-- Top-Right Mini Guardrail/Router Sparkle -->
+  <path d="M40 6Q41.2 12.6 48 13.8Q41.2 15 40 21.6Q38.8 15 32 13.8Q38.8 12.6 40 6Z" fill="url(#ng-mint-grad)"/>
+</svg>
