@@ -597,13 +597,13 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 8px 10px;
+  padding: 6px 9px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 2px;
+  gap: 1px;
 }
-.econ-mini strong { font-size: 13.5px; }
+.econ-mini strong { font-size: 13px; }
 .econ-tiny { font-size: 10px; color: var(--muted); }
 
 /* 3 Silky Live Telemetry Charts */

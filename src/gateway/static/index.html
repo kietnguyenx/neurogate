@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=11" />
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
-  <script src="/static/app.js?v=11" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <script src="/static/app.js?v=12" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -187,14 +187,19 @@
 
                 <div class="econ-mini-grid mono">
                   <div class="econ-mini">
+                    <span class="muted-label">Tokens In</span>
+                    <strong id="kpiTokensIn">0</strong>
+                    <span class="econ-tiny">Trim <span id="kpiCompressionPct" class="text-success">0.0%</span></span>
+                  </div>
+                  <div class="econ-mini">
+                    <span class="muted-label">Tokens Out</span>
+                    <strong id="kpiTokensOut">0</strong>
+                    <span id="kpiPrefixSub" class="econ-tiny">Prefix 0%</span>
+                  </div>
+                  <div class="econ-mini">
                     <span class="muted-label">Requests</span>
                     <strong id="kpiRequests">0</strong>
                     <span id="kpiRequestsSub" class="econ-tiny">Cache 0%</span>
-                  </div>
-                  <div class="econ-mini">
-                    <span class="muted-label">Tokens In / Out</span>
-                    <strong id="kpiTokensIo">0 / 0</strong>
-                    <span class="econ-tiny">Trim <span id="kpiCompressionPct" class="text-success">0.0%</span> · <span id="kpiPrefixSub">Prefix 0%</span></span>
                   </div>
                   <div class="econ-mini">
                     <span class="muted-label">Control P95</span>
@@ -202,9 +207,14 @@
                     <span id="kpiP50Sub" class="econ-tiny">P50 0.0 ms</span>
                   </div>
                   <div class="econ-mini">
+                    <span class="muted-label">Fast Route</span>
+                    <strong id="kpiLocalPct">0%</strong>
+                    <span id="kpiLocalSub" class="econ-tiny">Local &amp; Cheap</span>
+                  </div>
+                  <div class="econ-mini">
                     <span class="muted-label">Shield Halt</span>
                     <strong id="kpiBlockedCount" class="text-error">0</strong>
-                    <span id="kpiLocalSub" class="econ-tiny">Local 0%</span>
+                    <span class="econ-tiny">Guardrail 403</span>
                   </div>
                 </div>
               </div>
@@ -616,13 +626,14 @@
                     <th scope="col">Client / Endpoint</th>
                     <th scope="col">Model / Tier</th>
                     <th scope="col">Guardrail</th>
-                    <th scope="col" class="text-right">In -&gt; Opt / Out</th>
+                    <th scope="col" class="text-right">Tokens In</th>
+                    <th scope="col" class="text-right">Tokens Out</th>
                     <th scope="col" class="text-right">Ctrl / Up</th>
                     <th scope="col" class="text-right">Spent / Saved</th>
                   </tr>
                 </thead>
                 <tbody id="auditTableBody">
-                  <tr><td colspan="7" class="empty-cell">No requests logged yet.</td></tr>
+                  <tr><td colspan="8" class="empty-cell">No requests logged yet.</td></tr>
                 </tbody>
               </table>
             </div>

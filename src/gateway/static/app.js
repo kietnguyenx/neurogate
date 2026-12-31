@@ -1324,14 +1324,15 @@ function renderMetrics(data) {
 
   const tokIn = num(k.total_tokens_opt, 0);
   const tokOut = num(k.total_tokens_out, 0);
-  byId("kpiTokensIo").textContent = `${fmtCompact(tokIn)} / ${fmtCompact(tokOut)}`;
+  byId("kpiTokensIn").textContent = fmtCompact(tokIn);
+  byId("kpiTokensOut").textContent = fmtCompact(tokOut);
   byId("kpiCompressionPct").textContent = `${num(k.avg_compression_pct).toFixed(1)}%`;
   byId("kpiPrefixSub").textContent = `Prefix ${(num(k.prefix_hit_rate) * 100).toFixed(0)}%`;
 
   byId("kpiP95Latency").textContent = fmtMs(p95);
   byId("kpiP50Sub").textContent = `P50 ${fmtMs(k.control_p50_ms)}`;
+  byId("kpiLocalPct").textContent = `${num(k.local_route_pct).toFixed(0)}%`;
   byId("kpiBlockedCount").textContent = fmtInt(k.blocked_count);
-  byId("kpiLocalSub").textContent = `Local ${num(k.local_route_pct).toFixed(0)}%`;
 
   byId("deckLatencySummary").textContent = `P95: ${fmtMs(p95)}`;
   const sla = byId("kpiSlaPill");
@@ -2140,7 +2141,7 @@ function renderAudit() {
   byId("auditCountLabel").textContent = `${filtered.length} records`;
 
   if (!filtered.length) {
-    tbody.replaceChildren(el("tr", {}, el("td", { colspan: 7, className: "empty-cell", text: "No matching requests." })));
+    tbody.replaceChildren(el("tr", {}, el("td", { colspan: 8, className: "empty-cell", text: "No matching requests." })));
     return;
   }
 
@@ -2155,10 +2156,8 @@ function renderAudit() {
         el("td", { className: "mono", text: clientLbl }),
         el("td", { className: "mono" }, el("span", { className: "provider-cell" }, createIconSvg(brand, 13), `${r.model_routed || "—"} (${r.tier || "—"})`)),
         el("td", {}, el("span", { className: "decision-pill mono", dataset: { decision: r.guardrail_action || "ALLOW" }, text: r.guardrail_action || "ALLOW" })),
-        el("td", { className: "text-right mono" },
-          `${fmtInt(r.tokens_in_raw)}->${fmtInt(r.tokens_in_opt)}`,
-          el("span", { className: "muted-label", text: ` / ${fmtInt(r.tokens_out)} out` })
-        ),
+        el("td", { className: "text-right mono", text: `${fmtInt(r.tokens_in_raw)} -> ${fmtInt(r.tokens_in_opt)}` }),
+        el("td", { className: "text-right mono", text: fmtInt(r.tokens_out) }),
         el("td", { className: "text-right mono", text: `${fmtMs(r.control_ms)} / ${fmtMs(r.upstream_ms)}` }),
         el("td", { className: "text-right mono" },
           `${fmtUsd(r.cost_usd)} `,
