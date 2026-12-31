@@ -1831,16 +1831,11 @@ function mountInteractivePareto(rawPoints, rec) {
   const cpuPath = svgEl("path", { d: cpuSpline.pathD, fill: "none", stroke: c.sky, "stroke-width": 1.8, "stroke-dasharray": "5 4", "stroke-linecap": "round" });
   nodes.push(areaPath, hybridPath, cpuPath);
 
-  // 60fps LERP Crosshair + Diamond Reticle + Floating Pill
+  // 60fps LERP Crosshair + Diamond Reticle (readout lives cleanly in the 1-line footer below)
   const crossV = svgEl("line", { x1: hybridPts[recIdx].x, y1: padT, x2: hybridPts[recIdx].x, y2: H - padB, stroke: c.mint, "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.85 });
   const crossH = svgEl("line", { x1: padL, y1: hybridPts[recIdx].y, x2: W - padR, y2: hybridPts[recIdx].y, stroke: c.mint, "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0.85 });
   const reticle = svgEl("polygon", { points: "0,-5 5,0 0,5 -5,0", transform: `translate(${hybridPts[recIdx].x},${hybridPts[recIdx].y})`, fill: c.mint, stroke: c.bg, "stroke-width": 1.5 });
-  const tipTxt = svgEl("text", { x: 64, y: 14, fill: c.fg, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, "");
-  const tipGroup = svgEl("g", {}, null,
-    svgEl("rect", { x: 0, y: 0, width: 128, height: 21, rx: 5, fill: c.header, stroke: c.borderStrong, "stroke-width": 1 }),
-    tipTxt
-  );
-  nodes.push(svgEl("g", { class: "pareto-crosshair" }, null, crossV, crossH, reticle, tipGroup));
+  nodes.push(svgEl("g", { class: "pareto-crosshair" }, null, crossV, crossH, reticle));
 
   svg.replaceChildren(...nodes);
 
@@ -1876,19 +1871,12 @@ function mountInteractivePareto(rawPoints, rec) {
     }
     nearestIdx = best;
     const p = pts[best];
-    const contCut = ((cx - padL) / plotW) * 100;
-    const contAcc = 100 - ((cy - padT) / plotH) * (100 - yMin);
 
     crossV.setAttribute("x1", cx.toFixed(2));
     crossV.setAttribute("x2", cx.toFixed(2));
     crossH.setAttribute("y1", cy.toFixed(2));
     crossH.setAttribute("y2", cy.toFixed(2));
     reticle.setAttribute("transform", `translate(${cx.toFixed(2)},${cy.toFixed(2)})`);
-
-    const tipX = cx > W - 156 ? cx - 138 : cx + 10;
-    const tipY = clamp(cy - 25, padT + 2, H - padB - 24);
-    tipGroup.setAttribute("transform", `translate(${tipX.toFixed(2)},${tipY.toFixed(2)})`);
-    tipTxt.textContent = `t=${p.t.toFixed(2)} · -${contCut.toFixed(1)}% · ${contAcc.toFixed(1)}%`;
 
     if (footerTxt) {
       footerTxt.replaceChildren(
