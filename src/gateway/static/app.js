@@ -531,20 +531,21 @@ function renderSignalFlowSvg() {
 
   if (state.deckLayout === "vertical") {
     // ------------------------------------------------------------------------
-    // VERTICAL 3-TIER WATERFALL (Auto 1-Row or 2-Row Staggered Dynamic Fleet!)
+    // COMPACT VERTICAL 3-TIER WATERFALL (Native 1:1 Crisp Scale, Auto 1/2 Rows)
     // ------------------------------------------------------------------------
-    const W = 920;
+    const W = 940;
     const nDest = dests.length;
     const twoRows = nDest > 5;
     const row1Count = twoRows ? Math.ceil(nDest / 2) : nDest;
     const row2Count = twoRows ? nDest - row1Count : 0;
-    const cardW = 158, cardH = 48, gapX = 14;
-    const H = twoRows ? 396 : 326;
+    const cardW = 166, cardH = 44, gapX = 12;
+    const H = twoRows ? 322 : 264;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    const agXs = [106, 283, 460, 637, 814];
-    const stXs = [81, 281, 481, 681];
-    const stCenters = [160, 360, 560, 760];
+    const agXs = [110, 290, 470, 650, 830];
+    const stXs = [90, 290, 490, 690];
+    const stCenters = [168, 368, 568, 768];
+    const agIcons = ["sql", "doc", "cli", "claude", "shield"];
 
     const destPos = dests.map((_, i) => {
       const isRow2 = twoRows && i >= row1Count;
@@ -554,60 +555,60 @@ function renderSignalFlowSvg() {
       const startX = (W - totalW) / 2;
       return {
         cx: startX + idxInRow * (cardW + gapX) + cardW / 2,
-        topY: isRow2 ? 326 : 254,
+        topY: isRow2 ? 268 : 208,
         row: isRow2 ? 2 : 1,
       };
     });
 
-    // Tier Annotations
+    // Subtle Tier Annotations
     nodes.push(
-      svgEl("text", { x: 18, y: 18, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 1 · AGENTS (${activeAgentColor.size}/${AGENTS.length})`),
-      svgEl("text", { x: 18, y: 109, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 2 · CPU CONTROL PLANE (${streams.length} ${streams.length > 1 ? "CONCURRENT STREAMS" : "ACTIVE STREAM"})`),
-      svgEl("text", { x: 18, y: 239, fill: c.muted, "font-size": 10.5, class: "mono" }, `LAYER 3 · DYNAMIC LLM FLEET & INTERLOCKS (${nDest} NODES · AUTO-${twoRows ? "2-ROW" : "1-ROW"})`)
+      svgEl("text", { x: 16, y: 14, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 1 · AGENTS — CLICK TO FIRE (${activeAgentColor.size}/${AGENTS.length})`),
+      svgEl("text", { x: 16, y: 92, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 2 · CPU CONTROL PLANE (${streams.length} ${streams.length > 1 ? "CONCURRENT" : "ACTIVE"})`),
+      svgEl("text", { x: 16, y: 198, fill: c.muted, "font-size": 9.5, class: "mono" }, `LAYER 3 · DYNAMIC LLM FLEET & INTERLOCKS (${nDest} NODES)`)
     );
 
     // Subtle Idle Guide Wires
     agXs.forEach((x) => {
-      nodes.push(svgEl("path", { d: `M ${x} 56 C ${x} 88, ${stCenters[0]} 82, ${stCenters[0]} 120`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.5 }));
+      nodes.push(svgEl("path", { d: `M ${x} 52 C ${x} 76, ${stCenters[0]} 74, ${stCenters[0]} 100`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.45 }));
     });
     dests.forEach((d, i) => {
       const p = destPos[i];
       const srcX = d.source === "s1" ? stCenters[0] : d.source === "s2" ? stCenters[1] : stCenters[3];
-      const midY = p.row === 2 ? 224 : 212;
-      nodes.push(svgEl("path", { d: `M ${srcX} 180 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.4 }));
+      const midY = p.row === 2 ? 184 : 176;
+      nodes.push(svgEl("path", { d: `M ${srcX} 150 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`, fill: "none", stroke: c.border, "stroke-width": 1, opacity: 0.38 }));
     });
-    [239, 439, 639].forEach((x1) => {
-      nodes.push(svgEl("line", { x1, y1: 150, x2: x1 + 42, y2: 150, stroke: c.border, "stroke-width": 1.2, opacity: 0.6 }));
+    [246, 446, 646].forEach((x1) => {
+      nodes.push(svgEl("line", { x1, y1: 125, x2: x1 + 44, y2: 125, stroke: c.border, "stroke-width": 1.1, opacity: 0.55 }));
     });
 
     // Active Optical Fibers: Agents -> S1 Guard (ZERO round dots!)
     streams.forEach((s, idx) => {
       const col = tierColor(s.tier, c);
       const ax = agXs[s.agentIdx];
-      const off = (idx - (streams.length - 1) / 2) * 8;
-      const d = `M ${ax} 56 C ${ax} 88, ${stCenters[0] + off} 82, ${stCenters[0] + off} 120`;
+      const off = (idx - (streams.length - 1) / 2) * 7;
+      const d = `M ${ax} 52 C ${ax} 76, ${stCenters[0] + off} 74, ${stCenters[0] + off} 100`;
       nodes.push(
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 5, opacity: s.idleDefault ? 0.08 : 0.15, "stroke-linecap": "round" }),
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.7 : 2.1, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: s.idleDefault ? 0.08 : 0.14, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.5 : 1.9, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
       );
     });
 
     // Parallel Multi-Color Bus: S1 -> S2
     s1ToS2Colors.forEach((col, ci) => {
-      const y = 150 + (ci - (s1ToS2Colors.length - 1) / 2) * 6;
+      const y = 125 + (ci - (s1ToS2Colors.length - 1) / 2) * 5;
       nodes.push(
-        svgEl("line", { x1: 239, y1: y, x2: 281, y2: y, stroke: col, "stroke-width": 4.2, opacity: 0.15 }),
-        svgEl("line", { x1: 239, y1: y, x2: 281, y2: y, stroke: col, "stroke-width": 2, class: "fiber-line", style: `--dur:${(0.72 + ci * 0.1).toFixed(2)}s;` })
+        svgEl("line", { x1: 246, y1: y, x2: 290, y2: y, stroke: col, "stroke-width": 3.8, opacity: 0.14 }),
+        svgEl("line", { x1: 246, y1: y, x2: 290, y2: y, stroke: col, "stroke-width": 1.8, class: "fiber-line", style: `--dur:${(0.72 + ci * 0.1).toFixed(2)}s;` })
       );
     });
 
     // Parallel Multi-Color Bus: S2 -> S3 -> S4
-    [439, 639].forEach((x1) => {
+    [446, 646].forEach((x1) => {
       s2ToS4Colors.forEach((col, ci) => {
-        const y = 150 + (ci - (s2ToS4Colors.length - 1) / 2) * 6;
+        const y = 125 + (ci - (s2ToS4Colors.length - 1) / 2) * 5;
         nodes.push(
-          svgEl("line", { x1, y1: y, x2: x1 + 42, y2: y, stroke: col, "stroke-width": 4.2, opacity: 0.15 }),
-          svgEl("line", { x1, y1: y, x2: x1 + 42, y2: y, stroke: col, "stroke-width": 2, class: "fiber-line", style: `--dur:${(0.75 + ci * 0.11).toFixed(2)}s;` })
+          svgEl("line", { x1, y1: y, x2: x1 + 44, y2: y, stroke: col, "stroke-width": 3.8, opacity: 0.14 }),
+          svgEl("line", { x1, y1: y, x2: x1 + 44, y2: y, stroke: col, "stroke-width": 1.8, class: "fiber-line", style: `--dur:${(0.75 + ci * 0.11).toFixed(2)}s;` })
         );
       });
     });
@@ -623,29 +624,38 @@ function renderSignalFlowSvg() {
         ? stCenters[0]
         : dest.source === "s2"
           ? stCenters[1]
-          : stCenters[3] + (idx - (streams.length - 1) / 2) * 8;
-      const midY = p.row === 2 ? 224 : 212;
-      const d = `M ${srcX} 180 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`;
+          : stCenters[3] + (idx - (streams.length - 1) / 2) * 7;
+      const midY = p.row === 2 ? 184 : 176;
+      const d = `M ${srcX} 150 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`;
       nodes.push(
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 5, opacity: s.idleDefault ? 0.08 : 0.15, "stroke-linecap": "round" }),
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.8 : 2.2, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: s.idleDefault ? 0.08 : 0.14, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.6 : 2.0, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
       );
     });
 
-    // Layer 1: Agent Nodes (clickable to fire live preset!)
+    // Layer 1: Compact Interactive Agent Cards (with Icon + Tag!)
     AGENTS.forEach((ag, i) => {
       const x = agXs[i];
       const col = activeAgentColor.get(i);
+      const x0 = x - 80;
+      const fo = svgEl("foreignObject", { x: x0 + 9, y: 29, width: 15, height: 15 });
+      const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+      iconBox.style.color = col || c.muted;
+      iconBox.append(createIconSvg(agIcons[i], 14));
+      fo.append(iconBox);
+
       const g = svgEl("g", { style: "cursor:pointer;" });
       g.append(
-        svgEl("rect", { x: x - 68, y: 26, width: 136, height: 30, rx: 7, fill: col ? c.hover : c.card, stroke: col || c.border, "stroke-width": col ? 1.5 : 1 }),
-        svgEl("text", { x, y: 45, fill: col ? c.fg : c.muted, "font-size": 11.5, "font-weight": 600, "text-anchor": "middle" }, ag.label)
+        svgEl("rect", { x: x0, y: 22, width: 160, height: 30, rx: 6, fill: col ? c.hover : c.card, stroke: col || c.border, "stroke-width": col ? 1.4 : 1 }),
+        fo,
+        svgEl("text", { x: x0 + 28, y: 40.5, fill: col ? c.fg : c.muted, "font-size": 11, "font-weight": 600 }, ag.label),
+        svgEl("text", { x: x0 + 152, y: 40.5, fill: ag.isAttack ? c.rose : c.muted, "font-size": 9.2, "text-anchor": "end", class: "mono" }, ag.tag.split(" ")[0])
       );
       g.addEventListener("click", () => fireLiveAgentPreset(ag.key));
       nodes.push(g);
     });
 
-    // Layer 2: 4 CPU Control Plane Stations
+    // Layer 2: Compact 4 CPU Control Plane Stations
     const stationSpecs = [
       { x: stXs[0], name: "S1 Guard", sub: hasBlock ? `403 Halt · ${ms[0].toFixed(1)}ms` : `Direct+Ind · ${ms[0].toFixed(1)}ms`, col: hasBlock ? c.rose : c.mint },
       { x: stXs[1], name: "S2 Cache", sub: hasCache ? `HIT <1ms · $0` : `KV Prefix · ${ms[1].toFixed(1)}ms`, col: hasCache ? c.mint : c.sky },
@@ -654,13 +664,13 @@ function renderSignalFlowSvg() {
     ];
     stationSpecs.forEach((st) => {
       nodes.push(
-        svgEl("rect", { x: st.x, y: 120, width: 158, height: 60, rx: 9, fill: c.card, stroke: st.col, "stroke-width": 1.4 }),
-        svgEl("text", { x: st.x + 79, y: 145, fill: c.fg, "font-size": 12, "font-weight": 700, "text-anchor": "middle" }, st.name),
-        svgEl("text", { x: st.x + 79, y: 165, fill: st.col, "font-size": 10.5, "text-anchor": "middle", class: "mono" }, st.sub)
+        svgEl("rect", { x: st.x, y: 100, width: 156, height: 50, rx: 8, fill: c.card, stroke: st.col, "stroke-width": 1.3 }),
+        svgEl("text", { x: st.x + 78, y: 121, fill: c.fg, "font-size": 11.5, "font-weight": 700, "text-anchor": "middle" }, st.name),
+        svgEl("text", { x: st.x + 78, y: 138, fill: st.col, "font-size": 10, "text-anchor": "middle", class: "mono" }, st.sub)
       );
     });
 
-    // Layer 3: Dynamic LLM Fleet Cards (Auto-spaced, 11+ brand icons, ZERO overlap!)
+    // Layer 3: Compact Dynamic LLM Fleet Cards (Top-right badge -> zero subtitle collision!)
     dests.forEach((d, i) => {
       const p = destPos[i];
       const hitList = activeDestMap.get(i) || [];
@@ -668,24 +678,24 @@ function renderSignalFlowSvg() {
       const col = tierColor(d.tier, c);
       const x0 = p.cx - cardW / 2;
 
-      const fo = svgEl("foreignObject", { x: x0 + 9, y: p.topY + 10, width: 16, height: 16 });
+      const fo = svgEl("foreignObject", { x: x0 + 8, y: p.topY + 8, width: 15, height: 15 });
       const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
       iconBox.style.color = on ? col : c.muted;
-      iconBox.append(createIconSvg(d.brand, 15));
+      iconBox.append(createIconSvg(d.brand, 14));
       fo.append(iconBox);
 
       const g = svgEl("g");
       g.append(
-        svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 8, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.8 : 1 }),
+        svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 7, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.6 : 1 }),
         fo,
-        svgEl("text", { x: x0 + 30, y: p.topY + 21, fill: on ? c.fg : c.muted, "font-size": 11, "font-weight": 600 }, d.label.slice(0, 17)),
-        svgEl("text", { x: x0 + 30, y: p.topY + 37, fill: on ? col : c.muted, "font-size": 9.8, class: "mono" }, d.sub)
+        svgEl("text", { x: x0 + 27, y: p.topY + 19, fill: on ? c.fg : c.muted, "font-size": 10.5, "font-weight": 600 }, d.label.slice(0, on && !hitList[0].idleDefault ? 14 : 18)),
+        svgEl("text", { x: x0 + 27, y: p.topY + 34, fill: on ? col : c.muted, "font-size": 9.4, class: "mono" }, d.sub)
       );
       if (on && !hitList[0].idleDefault) {
         const badgeTxt = d.tier === "block" ? "HALT" : `${hitList.length}×`;
         g.append(
-          svgEl("rect", { x: x0 + cardW - 35, y: p.topY + 27, width: 28, height: 14, rx: 4, fill: c.surface, stroke: col, "stroke-width": 0.9 }),
-          svgEl("text", { x: x0 + cardW - 21, y: p.topY + 37, fill: col, "font-size": 9, "font-weight": 700, "text-anchor": "middle", class: "mono" }, badgeTxt)
+          svgEl("rect", { x: x0 + cardW - 32, y: p.topY + 7, width: 25, height: 14, rx: 3.5, fill: c.surface, stroke: col, "stroke-width": 0.9 }),
+          svgEl("text", { x: x0 + cardW - 19.5, y: p.topY + 17, fill: col, "font-size": 8.5, "font-weight": 700, "text-anchor": "middle", class: "mono" }, badgeTxt)
         );
       }
       nodes.push(g);

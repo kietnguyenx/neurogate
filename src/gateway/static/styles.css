@@ -432,32 +432,31 @@ body {
   gap: 8px;
 }
 
-/* Dual Orientation Deck Body: Vertical (Default) & Horizontal (Compact 3-Col) */
+/* Dual Orientation Deck Body: Compact Native 1:1 Proportions in Both Modes */
 .deck-body[data-layout="vertical"] {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.deck-body[data-layout="vertical"] .agent-rail {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 7px;
+  grid-template-columns: minmax(0, 1fr) 252px;
+  gap: 12px;
+  align-items: start;
+}
+/* In Vertical mode, Layer 1 inside the SVG IS the clickable Agent bar (no duplicate row!) */
+.deck-body[data-layout="vertical"] .agent-rail {
+  display: none;
 }
 .deck-body[data-layout="vertical"] .economy-col {
-  display: grid;
-  grid-template-columns: minmax(210px, 1.4fr) 3.6fr;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  align-items: stretch;
 }
 .deck-body[data-layout="vertical"] .econ-mini-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
 }
 
 .deck-body[data-layout="horizontal"] {
   display: grid;
-  grid-template-columns: minmax(180px, 2.3fr) minmax(420px, 7.1fr) minmax(205px, 2.6fr);
+  grid-template-columns: minmax(176px, 2.2fr) minmax(420px, 7.2fr) 244px;
   gap: 12px;
   align-items: center;
 }
@@ -514,6 +513,10 @@ body {
     linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 24px 24px;
   overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 8px;
 }
 .flow-canvas {
   position: absolute;
@@ -522,7 +525,20 @@ body {
   block-size: 100%;
   pointer-events: none;
 }
-.flow-svg { position: relative; z-index: 1; inline-size: 100%; block-size: auto; display: block; }
+.flow-svg {
+  position: relative;
+  z-index: 1;
+  inline-size: 100%;
+  max-inline-size: 940px;
+  block-size: auto;
+  max-block-size: 326px;
+  margin-inline: auto;
+  display: block;
+}
+.deck-body[data-layout="horizontal"] .flow-svg {
+  max-inline-size: 790px;
+  max-block-size: 292px;
+}
 
 @keyframes fiberFlow {
   from { stroke-dashoffset: 40; }
@@ -1043,9 +1059,8 @@ table.data-table tr:last-child td, table.data-table tr:last-child th { border-bl
 .audit-table thead { background: var(--card); }
 
 @media (max-width: 1120px) {
-  .deck-body[data-layout="vertical"] .agent-rail { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
-  .deck-body[data-layout="vertical"] .economy-col { grid-template-columns: 1fr; }
-  .deck-body[data-layout="vertical"] .econ-mini-grid { grid-template-columns: repeat(2, 1fr); }
+  .deck-body[data-layout="vertical"] { grid-template-columns: 1fr; }
+  .deck-body[data-layout="vertical"] .economy-col { display: grid; grid-template-columns: minmax(200px, 1.4fr) 3fr; }
   .deck-body[data-layout="horizontal"] { grid-template-columns: 1fr; }
   .telemetry-grid, .overview-grid, .split-body, .diff-grid { grid-template-columns: 1fr; }
   .split-left { border-inline-end: none; border-block-end: 1px solid var(--border); }
