@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=9" />
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
-  <script src="/static/app.js?v=9" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <script src="/static/app.js?v=10" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -546,9 +546,12 @@
                 </div>
               </div>
               <figure class="pareto-figure">
-                <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 540 226" role="img" aria-labelledby="paretoTitle">
-                  <title id="paretoTitle">Interactive Cost-Quality Pareto Frontier</title>
-                </svg>
+                <div class="pareto-stage">
+                  <svg id="paretoSvg" class="pareto-svg" viewBox="0 0 540 226" role="img" aria-labelledby="paretoTitle">
+                    <title id="paretoTitle">Interactive Cost-Quality Pareto Frontier</title>
+                  </svg>
+                  <div id="paretoTooltip" class="pareto-tooltip mono hidden" role="tooltip"></div>
+                </div>
                 <figcaption class="pareto-footer mono">
                   <span id="paretoFooterTxt" class="muted-label">Hover along curve to inspect calibrated thresholds</span>
                   <button type="button" id="btnApplyPareto" class="btn btn-compact btn-primary mono">Apply t=0.60</button>

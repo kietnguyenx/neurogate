@@ -1765,6 +1765,7 @@ function mountInteractivePareto(rawPoints, rec) {
       cpu,
       acc,
       pgr: num(p.pgr_pct, 0),
+      localPct: Math.round(num(p.local_route_rate, hybrid / 100) * 100),
     };
     const key = hybrid.toFixed(2);
     if (!byHybridX.has(key) || (rec && Math.abs(item.t - num(rec.threshold, -1)) < 0.005)) {
@@ -1854,10 +1855,20 @@ function mountInteractivePareto(rawPoints, rec) {
     });
   }
 
+  const tooltipEl = byId("paretoTooltip");
   let curX = activeSeries().list[state.pareto.selectedIdx].x;
   let targetX = curX;
   let nearestIdx = state.pareto.selectedIdx;
+  let lastTipIdx = -1;
+  let isHovering = false;
   let rafId = null;
+
+  function modeLabelFor(p) {
+    if (rec && Math.abs(p.t - num(rec.threshold, 0.6)) < 0.03) return "Optimal Balance";
+    if (p.t <= 0.35) return "Quality Priority";
+    if (p.t >= 0.75) return "Max Cost Savings";
+    return "Balanced";
+  }
 
   function renderCursorAt(xVal) {
     const { list, spline } = activeSeries();
@@ -1877,6 +1888,46 @@ function mountInteractivePareto(rawPoints, rec) {
     crossH.setAttribute("y1", cy.toFixed(2));
     crossH.setAttribute("y2", cy.toFixed(2));
     reticle.setAttribute("transform", `translate(${cx.toFixed(2)},${cy.toFixed(2)})`);
+
+    if (tooltipEl) {
+      tooltipEl.classList.toggle("hidden", !isHovering);
+      if (isHovering) {
+        if (best !== lastTipIdx) {
+          lastTipIdx = best;
+          tooltipEl.replaceChildren(
+            el("div", { className: "pareto-tip-title" },
+              el("span", { text: modeLabelFor(p) }),
+              el("span", { className: "mono muted-label", text: `t=${p.t.toFixed(2)}` })
+            ),
+            el("div", { className: "pareto-tip-row" },
+              el("span", { text: "Cost Saved (Hybrid)" }),
+              el("strong", { className: "text-success", text: `-${p.hybrid.toFixed(1)}%` })
+            ),
+            el("div", { className: "pareto-tip-row" },
+              el("span", { text: "Cost Saved (CPU)" }),
+              el("strong", { className: "text-sky", text: `-${p.cpu.toFixed(1)}%` })
+            ),
+            el("div", { className: "pareto-tip-row" },
+              el("span", { text: "Quality Retained" }),
+              el("strong", { className: p.acc >= 95 ? "text-success" : "text-warning", text: `${p.acc.toFixed(1)}%` })
+            ),
+            el("div", { className: "pareto-tip-row" },
+              el("span", { text: "Local / Cheap Route" }),
+              el("strong", { text: `${p.localPct}% prompts` })
+            ),
+            el("div", { className: "pareto-tip-hint", text: "Click to pin point, then Apply to Router" })
+          );
+        }
+        const rect = svg.getBoundingClientRect();
+        const pxX = (cx / W) * rect.width;
+        const pxY = (cy / H) * rect.height;
+        const tipW = tooltipEl.offsetWidth || 205;
+        const tipH = tooltipEl.offsetHeight || 118;
+        const left = pxX + 14 + tipW > rect.width ? Math.max(4, pxX - tipW - 14) : pxX + 14;
+        const top = clamp(pxY - tipH / 2, 4, Math.max(4, rect.height - tipH - 4));
+        tooltipEl.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`;
+      }
+    }
 
     if (footerTxt) {
       footerTxt.replaceChildren(
@@ -1919,10 +1970,15 @@ function mountInteractivePareto(rawPoints, rec) {
   }
 
   const onMove = (e) => {
+    isHovering = true;
     const r = svg.getBoundingClientRect();
     if (r.width > 0) setTarget(((e.clientX - r.left) / r.width) * W);
   };
-  const onLeave = () => setTarget(activeSeries().list[state.pareto.selectedIdx].x);
+  const onLeave = () => {
+    isHovering = false;
+    tooltipEl?.classList.add("hidden");
+    setTarget(activeSeries().list[state.pareto.selectedIdx].x);
+  };
   const onClick = () => {
     state.pareto.selectedIdx = nearestIdx;
     setTarget(activeSeries().list[state.pareto.selectedIdx].x);
