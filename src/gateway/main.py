@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hmac
 import json
 import time
 from contextlib import asynccontextmanager
@@ -160,6 +161,86 @@ app = FastAPI(
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ---------------------------------------------------------------------------
+# Optional Production Access Control (Bearer / x-api-key + Demo Read-Only)
+# ---------------------------------------------------------------------------
+
+
+def _extract_request_key(headers: Any, query_params: Any = None) -> str:
+    """Extract gateway API key from Authorization Bearer, x-api-key, or WS query param."""
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    xkey = (headers.get("x-api-key") or "").strip()
+    if xkey:
+        return xkey
+    if query_params is not None:
+        return (query_params.get("api_key") or "").strip()
+    return ""
+
+
+def _verify_gateway_key(expected: str, provided: str) -> bool:
+    if not expected:
+        return True
+    if not provided:
+        return False
+    return hmac.compare_digest(expected.encode("utf-8"), provided.encode("utf-8"))
+
+
+@app.middleware("http")
+async def gateway_security_middleware(request: Request, call_next: Any) -> Any:
+    """Enforce optional Master Bearer Key and Public Demo Read-Only guard."""
+    path = request.url.path
+    if not (path.startswith("/v1/") or path.startswith("/api/")):
+        return await call_next(request)
+
+    rt = get_runtime()
+    expected_key = rt.settings.gateway_api_key
+    if expected_key:
+        provided = _extract_request_key(request.headers)
+        if not _verify_gateway_key(expected_key, provided):
+            if path.startswith("/v1/messages"):
+                body: dict[str, Any] = {
+                    "type": "error",
+                    "error": {
+                        "type": "authentication_error",
+                        "message": "Invalid or missing NeuroGate API key.",
+                    },
+                }
+            else:
+                body = {
+                    "error": {
+                        "message": "Invalid or missing NeuroGate API key. Supply Authorization: Bearer <NEUROGATE_API_KEY>.",
+                        "type": "authentication_error",
+                        "code": "invalid_api_key",
+                    }
+                }
+            return JSONResponse(
+                status_code=401,
+                content=body,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    if rt.settings.demo_readonly:
+        is_admin_mutation = (
+            (request.method == "POST" and path in {"/api/config", "/api/models"})
+            or (request.method == "DELETE" and path.startswith("/api/models/"))
+        )
+        if is_admin_mutation:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "message": "Public demo is read-only: configuration and model mutations are disabled.",
+                        "type": "demo_readonly",
+                        "code": "readonly_demo",
+                    }
+                },
+            )
+
+    return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +486,8 @@ async def health() -> dict[str, Any]:
         "deployment_profile": rt.settings.deployment_profile,
         "specserve_available": spec_ok,
         "has_live_cloud_keys": rt.settings.has_live_cloud_keys(),
+        "auth_required": bool(rt.settings.gateway_api_key),
+        "demo_readonly": bool(rt.settings.demo_readonly),
         "stations": stations_map,
         "station_details": station_details,
     }
@@ -984,6 +1067,10 @@ async def get_metrics() -> dict[str, Any]:
         "configured_providers": _get_configured_providers(rt, spec_ok=spec_ok),
         "custom_models": rt.dispatcher.list_custom_providers(),
         "storage": rt.state_store.get_storage_stats(),
+        "security": {
+            "auth_required": bool(rt.settings.gateway_api_key),
+            "demo_readonly": bool(rt.settings.demo_readonly),
+        },
         "shadow_eval": rt.shadow_eval.get_summary(),
         "specserve": rt.specserve.get_status(),
     }
@@ -1164,6 +1251,12 @@ def playground_analyze(req: PlaygroundAnalyzeRequest) -> dict[str, Any]:
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket) -> None:
     rt = get_runtime()
+    expected_key = rt.settings.gateway_api_key
+    if expected_key:
+        provided = _extract_request_key(websocket.headers, websocket.query_params)
+        if not _verify_gateway_key(expected_key, provided):
+            await websocket.close(code=4401, reason="Unauthorized")
+            return
     await websocket.accept()
     queue = rt.pipeline.telemetry.subscribe()
     try:

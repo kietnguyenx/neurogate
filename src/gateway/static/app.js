@@ -91,6 +91,12 @@ const state = {
   toastTimer: null,
   rafId: null,
   benchmarksLoaded: false,
+  apiKey: (() => {
+    try { return sessionStorage.getItem("neurogate-api-key") || ""; }
+    catch { return ""; }
+  })(),
+  authRequired: false,
+  demoReadonly: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -188,8 +194,58 @@ function showToast(msg, tone = "info") {
   state.toastTimer = setTimeout(() => box.classList.add("hidden"), 2800);
 }
 
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (state.apiKey) h.Authorization = `Bearer ${state.apiKey}`;
+  return h;
+}
+
+function openAuthDialog(msg = "") {
+  const dlg = byId("authDialog");
+  const errEl = byId("authDialogError");
+  const clearBtn = byId("btnClearAuthKey");
+  const input = byId("authKeyInput");
+  if (!dlg) return;
+  if (errEl) {
+    errEl.textContent = msg;
+    errEl.classList.toggle("hidden", !msg);
+  }
+  clearBtn?.classList.toggle("hidden", !state.apiKey);
+  if (input) input.value = "";
+  if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+function applySecurityUI() {
+  byId("btnAuthKey")?.classList.toggle("hidden", !state.authRequired);
+  byId("demoReadonlyBadge")?.classList.toggle("hidden", !state.demoReadonly);
+
+  const ro = state.demoReadonly;
+  const slider = byId("cfgCostQualitySlider");
+  if (slider) slider.disabled = ro;
+  document.querySelectorAll("#cfgOutputPolicyGroup .mode-btn").forEach((b) => { b.disabled = ro; });
+  const pii = byId("cfgPiiToggle");
+  if (pii) pii.disabled = ro;
+  const sh = byId("cfgShadowToggle");
+  if (sh) sh.disabled = ro;
+  const addBtn = byId("btnToggleAddModel");
+  if (addBtn) {
+    addBtn.disabled = ro;
+    addBtn.title = ro ? "Disabled in Public Read-Only Demo" : "Add an OpenAI-compatible model at runtime";
+  }
+  const applyPareto = byId("btnApplyPareto");
+  if (applyPareto) applyPareto.disabled = ro;
+  const saveLbl = byId("configSaveState");
+  if (saveLbl && ro) saveLbl.textContent = "Read-Only Demo";
+}
+
 async function fetchJson(url, opts = {}) {
-  const res = await fetch(url, { ...opts, signal: opts.signal || AbortSignal.timeout(15000) });
+  const headers = authHeaders(opts.headers || {});
+  const res = await fetch(url, { ...opts, headers, signal: opts.signal || AbortSignal.timeout(15000) });
+  if (res.status === 401 && url.startsWith("/api/")) {
+    state.authRequired = true;
+    applySecurityUI();
+    openAuthDialog("Authentication required — enter NEUROGATE_API_KEY.");
+  }
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
@@ -1324,6 +1380,11 @@ function renderMetrics(data) {
     const avgMs = data.stations.slice(0, 4).map((s) => num(s.avg_latency_ms));
     if (avgMs.some((v) => v > 0)) state.stationMs = avgMs;
   }
+  if (data.security) {
+    state.authRequired = Boolean(data.security.auth_required);
+    state.demoReadonly = Boolean(data.security.demo_readonly);
+    applySecurityUI();
+  }
   if (data.bandit_providers) renderBandit(data.bandit_providers);
   if (data.config) {
     renderConfig(data.config);
@@ -1606,10 +1667,10 @@ async function runSend() {
   try {
     const res = await fetch("/v1/chat/completions", {
       method: "POST",
-      headers: {
+      headers: authHeaders({
         "Content-Type": "application/json",
         "X-NeuroGate-Client": "Playground",
-      },
+      }),
       body: JSON.stringify({ model: modelVal, messages, stream }),
     });
 
@@ -2211,8 +2272,12 @@ function exportCsv() {
 }
 
 function connectWs() {
+  if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    state.ws.close();
+  }
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+  const qs = state.apiKey ? `?api_key=${encodeURIComponent(state.apiKey)}` : "";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry${qs}`);
   state.ws = ws;
   ws.onopen = () => { state.wsRetryMs = 1000; };
   ws.onmessage = (ev) => {
@@ -2252,10 +2317,93 @@ function connectWs() {
       }
     } catch { /* ignore */ }
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    if (ev.code === 4401) {
+      state.authRequired = true;
+      applySecurityUI();
+      openAuthDialog("Invalid or missing NEUROGATE_API_KEY.");
+      return;
+    }
     setTimeout(connectWs, state.wsRetryMs);
     state.wsRetryMs = Math.min(state.wsRetryMs * 1.8, 15000);
   };
+}
+
+function initAuthDialog() {
+  const dlg = byId("authDialog");
+  const form = byId("authDialogForm");
+  const input = byId("authKeyInput");
+  const errEl = byId("authDialogError");
+
+  byId("btnAuthKey")?.addEventListener("click", () => openAuthDialog());
+  byId("btnCloseAuthDialog")?.addEventListener("click", () => dlg?.close());
+  dlg?.addEventListener("close", () => { dlg.returnValue = ""; });
+
+  byId("btnClearAuthKey")?.addEventListener("click", () => {
+    state.apiKey = "";
+    try { sessionStorage.removeItem("neurogate-api-key"); } catch { /* ignore */ }
+    if (state.ws) state.ws.close();
+    openAuthDialog("Session locked. Enter key to reconnect.");
+  });
+
+  form?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const candidate = (input?.value || "").trim();
+    if (!candidate) return;
+    const btn = byId("btnUnlockAuth");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/metrics", { headers: { Authorization: `Bearer ${candidate}` } });
+      if (res.status === 401) {
+        if (errEl) {
+          errEl.textContent = "Invalid API key. Check NEUROGATE_API_KEY and try again.";
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
+      state.apiKey = candidate;
+      try { sessionStorage.setItem("neurogate-api-key", candidate); } catch { /* ignore */ }
+      if (errEl) errEl.classList.add("hidden");
+      dlg?.close();
+      showToast("Gateway unlocked for this browser session.");
+      loadMetrics();
+      loadAudit();
+      loadModelsList();
+      connectWs();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+async function bootstrapSession() {
+  try {
+    const h = await fetch("/health").then((r) => (r.ok ? r.json() : null));
+    if (h) {
+      state.authRequired = Boolean(h.auth_required);
+      state.demoReadonly = Boolean(h.demo_readonly);
+      applySecurityUI();
+    }
+  } catch { /* ignore */ }
+
+  if (state.authRequired && !state.apiKey) {
+    const pill = byId("statusPill");
+    if (pill) pill.dataset.state = "idle";
+    const txt = byId("statusText");
+    if (txt) txt.textContent = "Locked";
+    openAuthDialog();
+    return;
+  }
+
+  loadMetrics();
+  loadAudit();
+  loadModelsList();
+  connectWs();
 }
 
 function init() {
@@ -2264,6 +2412,7 @@ function init() {
   initTabs();
   initControls();
   initPlayground();
+  initAuthDialog();
 
   const syncBtn = byId("btnRefresh");
   syncBtn?.addEventListener("click", () => {
@@ -2285,10 +2434,7 @@ function init() {
   byId("btnExportCsv")?.addEventListener("click", exportCsv);
   window.addEventListener("resize", () => { if (state.activeTab === "overview") startBackdropCanvas(); });
 
-  loadMetrics();
-  loadAudit();
-  loadModelsList();
-  connectWs();
+  bootstrapSession();
 }
 
 document.addEventListener("DOMContentLoaded", init);

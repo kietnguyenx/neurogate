@@ -596,5 +596,89 @@ def test_sqlite_persistence_across_restarts_and_bounded_retention(tmp_path) -> N
         assert len(rt2.state_store.get_daily_summaries(days=365)) == 2
 
 
+def test_gateway_bearer_auth_and_anthropic_x_api_key() -> None:
+    secret = "ng-live-super-secret-token"
+    cfg = Settings(
+        db_path=":memory:",
+        gateway_api_key=secret,
+        demo_readonly=False,
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+    )
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc:
+        # 1. Public health & dashboard shell stay open without leaking secret
+        h = tc.get("/health")
+        assert h.status_code == 200
+        assert h.json()["auth_required"] is True
+        assert secret not in h.text
+        assert tc.get("/").status_code == 200
+
+        # 2. Protected routes reject missing/wrong keys with 401
+        assert tc.get("/api/metrics").status_code == 401
+        assert tc.get("/api/metrics", headers={"Authorization": "Bearer wrong-key"}).status_code == 401
+        r_oa_unauth = tc.post(
+            "/v1/chat/completions",
+            json={"model": "neurogate-auto", "messages": [{"role": "user", "content": "Hi"}]},
+        )
+        assert r_oa_unauth.status_code == 401
+
+        r_anth_unauth = tc.post(
+            "/v1/messages",
+            json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [{"role": "user", "content": "Hi"}]},
+        )
+        assert r_anth_unauth.status_code == 401
+        assert r_anth_unauth.json()["type"] == "error"
+
+        # 3. Valid Bearer & Anthropic x-api-key succeed
+        assert tc.get("/api/metrics", headers={"Authorization": f"Bearer {secret}"}).status_code == 200
+        r_anth_ok = tc.post(
+            "/v1/messages",
+            headers={"x-api-key": secret},
+            json={"model": "claude-sonnet-4-5", "max_tokens": 64, "messages": [{"role": "user", "content": "Hi"}]},
+        )
+        assert r_anth_ok.status_code == 200
+
+        # 4. WebSocket requires ?api_key=... when auth is active
+        from starlette.websockets import WebSocketDisconnect
+
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with tc.websocket_connect("/ws/telemetry") as ws_bad:
+                ws_bad.receive_json()
+        assert exc_info.value.code == 4401
+
+        with tc.websocket_connect(f"/ws/telemetry?api_key={secret}") as ws_ok:
+            snap = ws_ok.receive_json()
+            assert snap["type"] == "snapshot"
+
+
+def test_demo_readonly_mode_blocks_mutations_allows_read_and_playground() -> None:
+    cfg = Settings(
+        db_path=":memory:",
+        gateway_api_key="",
+        demo_readonly=True,
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+    )
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc:
+        # Read endpoints, Playground dry-run & completions stay open
+        assert tc.get("/health").json()["demo_readonly"] is True
+        assert tc.get("/api/metrics").status_code == 200
+        assert tc.post("/api/playground/analyze", json={"user_prompt": "Hello"}).status_code == 200
+        assert tc.post(
+            "/v1/chat/completions",
+            json={"model": "neurogate-auto", "messages": [{"role": "user", "content": "Hello"}]},
+        ).status_code == 200
+
+        # Admin mutations are safely blocked with 403
+        r_cfg = tc.post("/api/config", json={"cost_quality_bias": 0.1})
+        assert r_cfg.status_code == 403
+        assert r_cfg.json()["error"]["code"] == "readonly_demo"
+        assert tc.post("/api/models", json={"model_name": "test-7b", "tier": "local"}).status_code == 403
+        assert tc.delete("/api/models/any_id").status_code == 403
+
+
+
 
 

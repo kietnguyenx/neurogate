@@ -272,6 +272,10 @@ Every `/v1/chat/completions` response attaches 9 observability headers: `X-Neuro
 
 NeuroGate persists request telemetry, daily cost rollups, runtime knobs, and non-secret custom model metadata via a pluggable `StateStore` interface (`src/control_plane/storage.py`), defaulting to a **bounded local SQLite WAL database (`data/neurogate.db`)** with **30-day / 50,000-row auto-retention + permanent `daily_usage_summary` rollup** (`NEUROGATE_DB_PATH=:memory:` disables disk persistence).
 
+For cloud or public deployments, NeuroGate supports two zero-bloat security modes via `.env`:
+- **`NEUROGATE_API_KEY=<secret>`**: Protects `/v1/*`, `/api/*`, and `WS /ws/telemetry` with constant-time Bearer / `x-api-key` verification (`hmac.compare_digest`) and automatically unlocks the Dashboard via a native `<dialog>` Access Key prompt.
+- **`NEUROGATE_DEMO_READONLY=true`**: Safe mode for public live demos (enabled by default in `render.yaml`) — keeps Signal Deck, Playground, and Benchmarks open with zero login friction while blocking `/api/config` and `/api/models` mutations (`403`).
+
 ---
 
 ## Optional GPU & Heavy Fine-Tuning

@@ -23,3 +23,5 @@ services:
         value: "50000"
       - key: DAILY_BUDGET_USD
         value: "10.0"
+      - key: NEUROGATE_DEMO_READONLY
+        value: "true"

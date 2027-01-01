@@ -232,6 +232,10 @@ class Settings(BaseModel):
     retention_days: int = Field(default=30, ge=1, le=3650)
     max_audit_rows: int = Field(default=50_000, ge=100, le=2_000_000)
 
+    # Optional Gateway Access Security (Bearer Auth & Public Demo Read-Only Guard)
+    gateway_api_key: str = ""
+    demo_readonly: bool = False
+
     # Paths
     project_root: Path = Field(default=PROJECT_ROOT)
     artifacts_dir: Path = Field(default=PROJECT_ROOT / "artifacts")
@@ -319,6 +323,11 @@ class Settings(BaseModel):
             db_path=_env_str("DB_PATH", "data/neurogate.db"),
             retention_days=max(1, _env_int("RETENTION_DAYS", 30)),
             max_audit_rows=max(100, _env_int("MAX_AUDIT_ROWS", 50_000)),
+            gateway_api_key=(
+                _env_str("GATEWAY_API_KEY", "")
+                or (os.getenv("NEUROGATE_API_KEY") or "").strip()
+            ),
+            demo_readonly=_env_bool("DEMO_READONLY", False),
             project_root=PROJECT_ROOT,
             artifacts_dir=artifacts_dir,
             calibration_dir=artifacts_dir / "calibration",
@@ -382,6 +391,8 @@ class Settings(BaseModel):
             "pii_redaction_enabled": self.pii_redaction_enabled,
             "daily_budget_usd": self.daily_budget_usd,
             "has_live_cloud_keys": self.has_live_cloud_keys(),
+            "auth_required": bool(self.gateway_api_key),
+            "demo_readonly": bool(self.demo_readonly),
         }
 
 

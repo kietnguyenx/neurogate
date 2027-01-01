@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=15" />
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
-  <script src="/static/app.js?v=15" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <script src="/static/app.js?v=16" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -56,10 +56,17 @@
       </div>
 
       <div class="topbar-right">
+        <span id="demoReadonlyBadge" class="sla-pill mono hidden" title="Public demo: viewing and Playground enabled; config mutations disabled">Read-Only Demo</span>
         <span id="statusPill" class="status-pill mono" data-state="idle">
           <span id="statusDot" class="dot" aria-hidden="true"></span>
           <span id="statusText">Connecting...</span>
         </span>
+        <button type="button" id="btnAuthKey" class="icon-btn hidden" aria-label="Manage gateway access key" title="Gateway Access Key">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+        </button>
         <button type="button" id="btnThemeToggle" class="icon-btn" aria-label="Switch to light theme" title="Toggle theme">
           <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4.5" />
@@ -626,5 +633,27 @@
       </section>
     </main>
   </div>
+
+  <!-- Optional Master Access Key Modal (only shown when NEUROGATE_API_KEY is configured) -->
+  <dialog id="authDialog" class="ng-dialog" aria-labelledby="authDialogTitle">
+    <div class="ng-dialog-head">
+      <h1 id="authDialogTitle" class="ng-dialog-title">NeuroGate Access Key</h1>
+      <button type="button" id="btnCloseAuthDialog" class="icon-btn" aria-label="Close access key dialog">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6L18 18M18 6L6 18" />
+        </svg>
+      </button>
+    </div>
+    <p id="authDialogNote" class="ng-dialog-note">Enter the gateway Bearer key (`NEUROGATE_API_KEY`) to unlock live telemetry and Control Plane APIs. Stored in session memory only.</p>
+    <form id="authDialogForm" class="ng-dialog-form" autocomplete="off">
+      <label for="authKeyInput" class="visually-hidden">Gateway API Key</label>
+      <input type="password" id="authKeyInput" class="text-input mono ng-dialog-input" placeholder="ng-live-..." autofocus required />
+      <div id="authDialogError" class="inline-alert hidden" role="alert"></div>
+      <div class="ng-dialog-actions">
+        <button type="button" id="btnClearAuthKey" class="btn btn-compact btn-ghost hidden">Lock / Sign Out</button>
+        <button type="submit" id="btnUnlockAuth" class="btn btn-primary push-right">Unlock Gateway</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>
