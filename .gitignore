@@ -28,7 +28,6 @@ __pycache__/
 *.tar
 *.tar.gz
 artifacts/onnx_int8/*
-!artifacts/onnx_int8/.gitkeep
 !artifacts/onnx_int8/router_int8.onnx
 !artifacts/onnx_int8/guardrail_int8.onnx
 

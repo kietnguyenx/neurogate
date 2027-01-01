@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=12" />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
-  <script src="/static/app.js?v=12" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <script src="/static/app.js?v=13" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -107,7 +107,6 @@
                   <button type="button" id="btnLayoutHorizontal" class="mode-btn" data-layout="horizontal" aria-pressed="false">Horizontal</button>
                 </div>
                 <span id="kpiSlaPill" class="sla-pill" data-state="pass">&lt;30ms SLA</span>
-                <span id="deckLatencySummary" class="muted-label">P95: 0.0 ms</span>
               </div>
             </div>
 
@@ -581,7 +580,7 @@
             </section>
           </div>
 
-          <section id="spikeBBar" class="pipeline-strip" aria-label="Local SpecServe Benchmark Status">
+          <section id="spikeBBar" class="pipeline-strip hidden" aria-label="Local SpecServe Benchmark Status">
             <span class="pipeline-label muted-label">SpecServe GPU</span>
             <span id="spikeBText" class="mono muted-label">Optional — run spikes/spike_b_speculative.py with llama-server to record local GPU speedup.</span>
           </section>

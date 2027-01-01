@@ -1245,7 +1245,9 @@ function renderBandit(providers) {
   const tbody = byId("banditTableBody");
   const summary = byId("banditSummary");
   if (!tbody) return;
-  const list = Array.isArray(providers) ? providers : [];
+  const rawList = Array.isArray(providers) ? providers : [];
+  const realList = rawList.filter((p) => !String(p.provider || "").startsWith("mock_"));
+  const list = realList.length ? realList : rawList;
   if (summary) summary.textContent = `${list.length} providers`;
 
   if (list.length === 0) {
@@ -1334,7 +1336,6 @@ function renderMetrics(data) {
   byId("kpiLocalPct").textContent = `${num(k.local_route_pct).toFixed(0)}%`;
   byId("kpiBlockedCount").textContent = fmtInt(k.blocked_count);
 
-  byId("deckLatencySummary").textContent = `P95: ${fmtMs(p95)}`;
   const sla = byId("kpiSlaPill");
   if (sla) {
     sla.dataset.state = p95 <= SLA_MS ? "pass" : "fail";
@@ -2112,6 +2113,7 @@ async function loadBenchmarks() {
 
     if (data.spike_b) {
       const sp = data.spike_b.summary || data.spike_b;
+      byId("spikeBBar")?.classList.remove("hidden");
       byId("spikeBText").textContent = `Speedup ${num(sp.speedup_x, 1).toFixed(2)}x · Acceptance ${num(sp.acceptance_rate_pct).toFixed(1)}% · Speculative ${num(sp.speculative_tok_s).toFixed(1)} tok/s`;
     }
   } catch (err) {

@@ -102,7 +102,6 @@ body {
 .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
 .muted-label { color: var(--muted); font-weight: 500; font-size: 12px; }
-.text-primary { color: var(--primary); }
 .text-success { color: var(--success); }
 .text-sky { color: var(--sky); }
 .text-warning { color: var(--warning); }

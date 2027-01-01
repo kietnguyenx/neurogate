@@ -16,8 +16,6 @@ Works out-of-the-box with zero paid API keys (via deterministic offline mock pro
 
 ## Architecture (6 Stations + 3 Universal Interfaces)
 
-See [NEUROGATE_ARCHITECTURE_SPEC.md](NEUROGATE_ARCHITECTURE_SPEC.md) for full design rationale, datasets, anti-leakage rules, and engineering gates.
-
 ```mermaid
 flowchart TB
     subgraph Clients["Clients & Developer Tools"]
@@ -315,7 +313,6 @@ locust -f scripts/locustfile.py --host http://127.0.0.1:8000 --headless -u 20 -r
 NeuroGate/
 ├── .env.example                                  # Safe runtime configuration template
 ├── .github/workflows/ci.yml                      # CI: check_env, compileall, pytest, Spike B dry-run, MCP self-test
-├── NEUROGATE_ARCHITECTURE_SPEC.md                # Full 6-station architecture specification & pass/fail gates
 ├── pyproject.toml                                # PEP 621 metadata & optional extras (ml-train, mcp, loadtest, dev)
 ├── requirements.txt                              # Lightweight CPU-first core runtime & test dependencies
 ├── artifacts/
@@ -332,8 +329,8 @@ NeuroGate/
 │   ├── locustfile.py                             # Mixed QueryLens / SecureDoc-AI / Semantic Cache load test
 │   └── train_ml_control_plane.py                 # Reproducible CPU ML training, calibration & ONNX INT8 benchmark
 ├── spikes/
-│   ├── spike_a_token_trimmer.py                  # Step 0 Spike A benchmark on real QueryLens & SecureDoc-AI evals
-│   └── spike_b_speculative.py                    # Step 0 Spike B llama.cpp speculative decoding benchmark
+│   ├── spike_a_token_trimmer.py                  # Spike A held-out token compression benchmark (QueryLens & SecureDoc-AI)
+│   └── spike_b_speculative.py                    # Spike B llama.cpp speculative decoding benchmark
 ├── src/
 │   ├── config.py                                 # Pydantic v2 Settings, tier pricing & cost estimator
 │   ├── mcp_server.py                             # Standalone FastMCP / JSON-RPC 2.0 stdio MCP server (4 tools)
@@ -361,7 +358,6 @@ NeuroGate/
     ├── test_conformal.py                         # Split-Conformal risk-control & boundary tests
     ├── test_control_plane_trimmer.py             # Stations 2 & 3 optimization, cache & protected-token tests
     ├── test_ml_control_plane.py                  # Stations 1 & 4 guardrail, PII, router, bandit & latency SLA tests
-    ├── test_gateway_health.py                    # Gateway health & dashboard smoke tests
     ├── test_gateway_api.py                       # OpenAI/Anthropic sync+SSE, headers, 403 blocks & Dashboard API tests
     └── test_mcp_and_serving.py                   # MCP server, JSON repair, TTFT hedging, SpecServe & Shadow Eval tests
 ```

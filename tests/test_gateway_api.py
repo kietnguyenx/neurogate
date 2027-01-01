@@ -58,6 +58,10 @@ def test_health_and_models_endpoints(client: TestClient) -> None:
         "shadow_eval",
     }
 
+    r_ui = client.get("/")
+    assert r_ui.status_code == 200
+    assert "NeuroGate" in r_ui.text
+
     r_models = client.get("/v1/models")
     assert r_models.status_code == 200
     models_body = r_models.json()
