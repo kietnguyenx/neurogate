@@ -81,6 +81,7 @@ const state = {
   config: { cost_quality_bias: 0.5, output_policy: "balanced", pii_redaction_enabled: true, shadow_sample_rate: 0.05 },
   stationMs: [0.0, 0.0, 0.0, 0.0],
   activeStreams: [], // 100% real live streams deduplicated by requestId
+  configuredProviders: new Set(),
   customModelIds: new Set(),
   pareto: { mode: "both", selectedIdx: 0, points: [], cleanup: null },
   charts: { spendIdx: 0, tokenSeg: "crusher", latIdx: 0 },
@@ -401,41 +402,37 @@ function buildDynamicDestinations() {
   ];
 
   const providers = Array.isArray(state.metrics?.bandit_providers) ? state.metrics.bandit_providers : [];
-  const realProviders = providers.filter((p) => !String(p.provider || "").startsWith("mock_"));
-  const listToUse = realProviders.length ? realProviders : providers;
+  const activeOnly = providers.filter((p) => state.configuredProviders.has(String(p.provider || "")));
   const seen = new Set(["block_403", "semantic_cache"]);
 
-  listToUse.forEach((p) => {
+  activeOnly.forEach((p) => {
     const pid = String(p.provider || "").trim();
     if (!pid || seen.has(pid)) return;
     seen.add(pid);
-    let normTier = String(p.tier || "cheap_cloud").toLowerCase();
-    if (normTier === "mock") normTier = pid.includes("frontier") ? "frontier_cloud" : "cheap_cloud";
     dests.push({
       id: pid,
       key: pid,
       label: formatProviderName(pid),
       sub: subtitleForProvider(p),
-      tier: normTier,
+      tier: String(p.tier || "cheap_cloud").toLowerCase(),
       source: "s4",
       brand: brandForName(pid),
     });
   });
 
-  // Auto-add any custom non-mock provider/model seen in live traffic!
-  state.activeStreams.forEach((st) => {
-    if (!st.destId || seen.has(st.destId) || String(st.destId).startsWith("mock_")) return;
-    seen.add(st.destId);
+  // If no upstream API key / SpecServe / custom model has been added yet, show 1 honest setup target
+  if (dests.length === 2) {
     dests.push({
-      id: st.destId,
-      key: st.destId,
-      label: formatProviderName(st.modelLabel || st.destId),
-      sub: `${num(st.ms).toFixed(1)}ms · Live`,
-      tier: st.tier || "cheap_cloud",
+      id: "offline_sim",
+      key: "offline_sim",
+      label: "No Model Added",
+      sub: "Click + Add Model",
+      tier: "local",
       source: "s4",
-      brand: brandForName(st.modelLabel || st.destId),
+      brand: "generic",
+      openAdd: true,
     });
-  });
+  }
 
   return dests;
 }
@@ -447,15 +444,9 @@ function resolveDestIdForEvent(provider, tier, guardrailAction, cacheHit) {
   const pid = String(provider || "").trim();
   const direct = dests.find((d) => d.id === pid);
   if (direct) return direct.id;
-  // Map mock demo fallback cleanly onto the matching configured tier node
-  const normTier = pid === "mock_frontier"
-    ? "frontier_cloud"
-    : pid === "mock_local"
-      ? (tier === "local" ? "local" : "cheap_cloud")
-      : tier;
-  const byTier = dests.find((d) => d.source === "s4" && d.tier === normTier);
+  const byTier = dests.find((d) => d.source === "s4" && d.tier === tier);
   if (byTier) return byTier.id;
-  return dests.find((d) => d.source === "s4")?.id || "semantic_cache";
+  return dests.find((d) => d.source === "s4")?.id || "offline_sim";
 }
 
 function clientIconKind(name) {
@@ -745,13 +736,20 @@ function renderSignalFlowSvg() {
       iconBox.append(createIconSvg(d.brand, 14));
       fo.append(iconBox);
 
-      const g = svgEl("g");
+      const g = svgEl("g", d.openAdd ? { style: "cursor:pointer;" } : {});
       g.append(
-        svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 7, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.6 : 1 }),
+        svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 7, fill: on ? c.hover : c.card, stroke: on ? col : (d.openAdd ? c.borderStrong : c.border), "stroke-width": on ? 1.6 : 1, "stroke-dasharray": d.openAdd ? "4 3" : null }),
         fo,
         svgEl("text", { x: x0 + 27, y: p.topY + 19, fill: on ? c.fg : c.muted, "font-size": 10.5, "font-weight": 600 }, d.label.slice(0, on ? 14 : 18)),
         svgEl("text", { x: x0 + 27, y: p.topY + 34, fill: on ? col : c.muted, "font-size": 9.4, class: "mono" }, d.sub)
       );
+      if (d.openAdd) {
+        g.addEventListener("click", () => {
+          const f = byId("addModelForm");
+          f?.classList.remove("hidden");
+          byId("amModelName")?.focus();
+        });
+      }
       if (on) {
         const badgeTxt = d.tier === "block" ? "HALT" : `${hitList.length}×`;
         g.append(
@@ -1197,12 +1195,13 @@ function renderBandit(providers) {
   const summary = byId("banditSummary");
   if (!tbody) return;
   const rawList = Array.isArray(providers) ? providers : [];
-  const realList = rawList.filter((p) => !String(p.provider || "").startsWith("mock_"));
-  const list = realList.length ? realList : rawList;
-  if (summary) summary.textContent = `${list.length} providers`;
+  const list = rawList.filter((p) => state.configuredProviders.has(String(p.provider || "")));
+  if (summary) summary.textContent = `${list.length} active`;
 
   if (list.length === 0) {
-    tbody.replaceChildren(el("tr", {}, el("td", { colspan: 5, className: "empty-cell", text: "No providers registered." })));
+    tbody.replaceChildren(
+      el("tr", {}, el("td", { colspan: 5, className: "empty-cell", text: 'No upstream models configured yet — add API keys in .env or click "+ Add Model".' }))
+    );
     return;
   }
 
@@ -1232,6 +1231,7 @@ async function deleteCustomModel(providerId) {
   try {
     const res = await fetchJson(`/api/models/${encodeURIComponent(providerId)}`, { method: "DELETE" });
     state.customModelIds = new Set((res.custom_models || []).map((m) => m.provider_id));
+    if (Array.isArray(res.configured_providers)) state.configuredProviders = new Set(res.configured_providers);
     if (res.bandit_providers) {
       state.metrics = { ...(state.metrics || {}), bandit_providers: res.bandit_providers };
       renderBandit(res.bandit_providers);
@@ -1314,6 +1314,9 @@ function renderMetrics(data) {
     sla.textContent = p95 <= SLA_MS ? "<30ms SLA" : "OVER SLA";
   }
 
+  if (Array.isArray(data.configured_providers)) {
+    state.configuredProviders = new Set(data.configured_providers);
+  }
   if (Array.isArray(data.custom_models)) {
     state.customModelIds = new Set(data.custom_models.map((m) => m.provider_id));
   }
@@ -1458,6 +1461,7 @@ function initControls() {
         body: JSON.stringify({ model_name, tier, base_url, api_key }),
       });
       state.customModelIds = new Set((res.custom_models || []).map((m) => m.provider_id));
+      if (Array.isArray(res.configured_providers)) state.configuredProviders = new Set(res.configured_providers);
       if (res.bandit_providers) {
         state.metrics = { ...(state.metrics || {}), bandit_providers: res.bandit_providers };
         renderBandit(res.bandit_providers);

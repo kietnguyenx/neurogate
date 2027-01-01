@@ -911,6 +911,27 @@ async def anthropic_messages(raw_request: Request) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _get_configured_providers(rt: GatewayRuntime, spec_ok: bool = False) -> list[str]:
+    """Return ONLY upstream provider IDs that are genuinely configured on this machine."""
+    s = rt.settings
+    active: list[str] = []
+    if s.specserve_enabled or spec_ok:
+        active.append("local_specserve")
+    if s.gemini_api_key:
+        active.extend(["gemini_flash_lite", "gemini_pro"])
+    if s.openai_api_key:
+        active.extend(["openai_mini", "openai_frontier"])
+    if s.openrouter_api_key:
+        active.append("openrouter_frontier")
+    if s.anthropic_api_key:
+        active.append("anthropic_frontier")
+    for cm in rt.dispatcher.list_custom_providers():
+        pid = cm["provider_id"]
+        if pid not in active:
+            active.append(pid)
+    return active
+
+
 @app.get("/api/metrics")
 async def get_metrics() -> dict[str, Any]:
     rt = get_runtime()
@@ -921,6 +942,7 @@ async def get_metrics() -> dict[str, Any]:
         "config": rt.pipeline.get_config_state(),
         "stations": rt.pipeline.get_station_details(specserve_available=spec_ok),
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
+        "configured_providers": _get_configured_providers(rt, spec_ok=spec_ok),
         "custom_models": rt.dispatcher.list_custom_providers(),
         "shadow_eval": rt.shadow_eval.get_summary(),
         "specserve": rt.specserve.get_status(),
@@ -948,6 +970,7 @@ def register_custom_model(payload: CustomModelCreate) -> dict[str, Any]:
         "status": "registered",
         "model": entry,
         "custom_models": rt.dispatcher.list_custom_providers(),
+        "configured_providers": _get_configured_providers(rt),
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
     }
 
@@ -964,6 +987,7 @@ def delete_custom_model(provider_id: str) -> dict[str, Any]:
         "status": "deleted",
         "provider_id": provider_id,
         "custom_models": rt.dispatcher.list_custom_providers(),
+        "configured_providers": _get_configured_providers(rt),
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
     }
 
