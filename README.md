@@ -173,6 +173,9 @@ docker compose -f docker/docker-compose.yml up --build
 # Optional Hybrid GPU profile (adds local llama.cpp SpecServe on port 8081)
 DEPLOYMENT_PROFILE=hybrid_gpu SPECSERVE_ENABLED=true \
 docker compose -f docker/docker-compose.yml --profile gpu up --build
+
+# 1-Click Cloud Demo on Render (Free CPU tier, 0 MB VRAM):
+# Connect this repo in Render -> Blueprints (auto-reads render.yaml & docker/Dockerfile.gateway)
 ```
 
 ---
@@ -255,14 +258,19 @@ Register NeuroGate's standalone MCP Server (`python -m src.mcp_server`) to expos
 | `POST /v1/messages` | Anthropic Messages-compatible endpoint (sync + SSE streaming with stateful split-chunk PII rehydration) |
 | `GET /v1/models` | Lists available gateway aliases (`neurogate-auto`, `local-specserve`, cheap/frontier/mock tiers) |
 | `GET /health` | Service readiness, deployment profile, and per-station health status |
-| `GET /api/metrics` | Live KPIs, daily budget utilization, active config, 6-station latencies, Bandit & Circuit Breaker state |
-| `POST /api/config` | Live hot-reload of `cost_quality_bias`, `output_policy`, `pii_redaction_enabled`, `shadow_sample_rate` |
+| `GET /api/metrics` | Live KPIs (incl. `tokens_in`, `tokens_out`), today's budget status, active config, configured/custom providers, storage stats, 6-station latencies & Bandit state |
+| `POST /api/models` | Live runtime registration of any OpenAI-compatible model (Ollama, DeepSeek, Groq, vLLM...) into Router, Signal Deck & Playground (API keys stay RAM-only) |
+| `DELETE /api/models/{provider_id}` | Unregister a custom runtime model arm from Router, Bandit & persistent store |
+| `GET /api/usage/daily?days=30` | Permanent daily rollup summaries (`daily_usage_summary`) + SQLite WAL storage/retention stats |
+| `POST /api/config` | Live hot-reload & persistence of `cost_quality_bias`, `output_policy`, `pii_redaction_enabled`, `shadow_sample_rate` |
 | `POST /api/playground/analyze` | Dry-run Control Plane inspection returning full traces, guardrail scores, conformal bounds, and token diff |
 | `GET /api/audit?limit=100` | Recent `AuditRecord` entries (newest-first) |
 | `GET /api/benchmarks` | Serves verified JSON reports from `artifacts/reports/` |
 | `WS /ws/telemetry` | Real-time WebSocket stream broadcasting initial snapshot + live `audit_event` frames |
 
 Every `/v1/chat/completions` response attaches 9 observability headers: `X-NeuroGate-Request-Id`, `X-NeuroGate-Route`, `X-NeuroGate-Provider`, `X-NeuroGate-Model`, `X-NeuroGate-Tokens-Saved`, `X-NeuroGate-Control-Ms`, `X-NeuroGate-Cache-Hit`, `X-NeuroGate-Prefix-Aligned`, and `X-NeuroGate-Guardrail`. Guardrail blocks return structured HTTP `403` (`type: "neurogate_guardrail_blocked"`).
+
+NeuroGate persists request telemetry, daily cost rollups, runtime knobs, and non-secret custom model metadata via a pluggable `StateStore` interface (`src/control_plane/storage.py`), defaulting to a **bounded local SQLite WAL database (`data/neurogate.db`)** with **30-day / 50,000-row auto-retention + permanent `daily_usage_summary` rollup** (`NEUROGATE_DB_PATH=:memory:` disables disk persistence).
 
 ---
 
@@ -314,6 +322,7 @@ NeuroGate/
 ├── .env.example                                  # Safe runtime configuration template
 ├── .github/workflows/ci.yml                      # CI: check_env, compileall, pytest, Spike B dry-run, MCP self-test
 ├── pyproject.toml                                # PEP 621 metadata & optional extras (ml-train, mcp, loadtest, dev)
+├── render.yaml                                   # 1-click Render Blueprint for CPU-only live demo deployment
 ├── requirements.txt                              # Lightweight CPU-first core runtime & test dependencies
 ├── artifacts/
 │   ├── calibration/                              # Calibrated Split-Conformal JSONs & sklearn/OOD models
@@ -345,7 +354,8 @@ NeuroGate/
 │   │   ├── context_optimizer.py                  # Station 3: SmartCrusher, BM25 Tool Pruner, Ponytail & ML Compressor
 │   │   ├── router.py                             # Station 4a: Cost-Aware ML Router + Conformal 3-Way Triage
 │   │   ├── bandit.py                             # Station 4b: Thompson Sampling Bandit + Circuit Breaker
-│   │   └── pipeline.py                           # Unified Control Plane pipeline & thread-safe TelemetryStore
+│   │   ├── storage.py                            # Pluggable StateStore & bounded SQLite WAL + daily rollup
+│   │   └── pipeline.py                           # Unified Control Plane pipeline & persistent TelemetryStore
 │   ├── gateway/
 │   │   ├── main.py                               # FastAPI entrypoint (/v1/chat/completions, /v1/messages, /api/*, /ws)
 │   │   ├── anthropic_adapter.py                  # Anthropic Messages <-> OpenAI sync & SSE stream translator

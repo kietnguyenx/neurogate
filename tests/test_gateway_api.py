@@ -35,6 +35,7 @@ def client() -> Iterator[TestClient]:
         specserve_enabled=False,
         shadow_sample_rate=0.0,
         pii_redaction_enabled=True,
+        db_path=":memory:",
     )
     app.state.runtime = _build_runtime(settings=fresh_settings)
     with TestClient(app) as tc:
@@ -506,6 +507,94 @@ def test_runtime_custom_model_registration_and_deletion(client: TestClient) -> N
     r_del = client.delete("/api/models/ollama_llama3")
     assert r_del.status_code == 200
     assert all(m["provider_id"] != "ollama_llama3" for m in r_del.json()["custom_models"])
+
+
+def test_sqlite_persistence_across_restarts_and_bounded_retention(tmp_path) -> None:
+    db_file = tmp_path / "neurogate_state.db"
+    cfg = Settings(
+        openai_api_key="",
+        gemini_api_key="",
+        openrouter_api_key="",
+        anthropic_api_key="",
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+        pii_redaction_enabled=True,
+        db_path=str(db_file),
+        retention_days=30,
+        max_audit_rows=500,
+    )
+
+    # Session 1: persist config, custom model (with secret key that must NOT hit disk), and 1 request
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc1:
+        assert tc1.post("/api/config", json={"cost_quality_bias": 0.25, "output_policy": "strict"}).status_code == 200
+        assert tc1.post(
+            "/api/models",
+            json={
+                "model_name": "deepseek-chat",
+                "provider_id": "deepseek_custom",
+                "tier": "cheap_cloud",
+                "base_url": "",
+                "api_key": "sk-secret-never-persist-to-disk",
+            },
+        ).status_code == 200
+        r_chat = tc1.post(
+            "/v1/chat/completions",
+            headers={"X-NeuroGate-Client": "QueryLens"},
+            json={"model": "deepseek-chat", "messages": [{"role": "user", "content": "Hello SQL persistence"}]},
+        )
+        assert r_chat.status_code == 200
+
+    # Verify API key is never written to SQLite file on disk
+    assert b"sk-secret-never-persist-to-disk" not in db_file.read_bytes()
+
+    # Session 2: fresh runtime simulating full server restart restores everything cleanly!
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc2:
+        m = tc2.get("/api/metrics").json()
+        assert m["config"]["cost_quality_bias"] == 0.25
+        assert m["config"]["output_policy"] == "strict"
+        assert m["kpis"]["total_requests"] == 1
+        assert m["kpis"]["total_tokens_out"] > 0
+        assert "deepseek_custom" in m["configured_providers"]
+        assert m["storage"]["backend"] == "sqlite_wal"
+        assert m["storage"]["daily_summary_rows"] == 1
+
+        daily = tc2.get("/api/usage/daily?days=7").json()
+        assert daily["days"] == 1
+        assert daily["summaries"][0]["total_requests"] == 1
+
+        audit = tc2.get("/api/audit?limit=10").json()
+        assert audit["count"] == 1
+        assert audit["records"][0]["client_name"] == "QueryLens"
+
+        # Insert an expired 45-day-old record and confirm auto-retention prunes detailed row while keeping daily rollup!
+        from src.control_plane.schemas import AuditRecord
+        old_rec = AuditRecord(
+            request_id="ng-old-expired",
+            timestamp="2020-01-01T00:00:00+00:00",
+            endpoint="/v1/chat/completions",
+            client_name="LegacyTest",
+            model_requested="neurogate-auto",
+            model_routed="mock/cheap",
+            provider="mock_local",
+            tier="cheap_cloud",
+            guardrail_action="ALLOW",
+            tokens_in_raw=100,
+            tokens_in_opt=60,
+            tokens_saved=40,
+            tokens_out=30,
+            cost_usd=0.001,
+            baseline_cost_usd=0.01,
+            cost_saved_usd=0.009,
+        )
+        rt2 = app.state.runtime
+        rt2.state_store.append_audit(old_rec)
+        pruned = rt2.state_store.prune_old_audits(retention_days=30)
+        assert pruned == 1
+        # Permanent daily rollup still retains both days!
+        assert len(rt2.state_store.get_daily_summaries(days=365)) == 2
+
 
 
 

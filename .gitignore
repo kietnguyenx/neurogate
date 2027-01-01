@@ -31,7 +31,11 @@ artifacts/onnx_int8/*
 !artifacts/onnx_int8/router_int8.onnx
 !artifacts/onnx_int8/guardrail_int8.onnx
 
-# Experiment tracking & local caches
+# Local persistent telemetry database & caches
+data/
+*.db
+*.db-wal
+*.db-shm
 .cache/
 mlruns/
 mlartifacts/

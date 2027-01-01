@@ -1,0 +1,25 @@
+# NeuroGate — 1-Click Render Blueprint (Public CPU-Only Demo / Self-Hosted Gateway)
+# Runs 100% on CPU (0 MB VRAM, ONNX INT8 models < 17 KB) using docker/Dockerfile.gateway.
+# Leave cloud API keys empty for a zero-cost, safe public demo; attach keys privately via Render Dashboard.
+
+services:
+  - type: web
+    name: neurogate-gateway
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile.gateway
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DEPLOYMENT_PROFILE
+        value: cpu_only
+      - key: SPECSERVE_ENABLED
+        value: "false"
+      - key: NEUROGATE_DB_PATH
+        value: /app/data/neurogate.db
+      - key: NEUROGATE_RETENTION_DAYS
+        value: "30"
+      - key: NEUROGATE_MAX_AUDIT_ROWS
+        value: "50000"
+      - key: DAILY_BUDGET_USD
+        value: "10.0"

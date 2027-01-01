@@ -40,6 +40,7 @@ from src.control_plane.schemas import (
     StationTrace,
 )
 from src.control_plane.semantic_cache import SemanticCache
+from src.control_plane.storage import StateStore
 from src.control_plane.token_auditor import TokenWasteAuditor
 
 PreHook = Callable[[dict[str, Any]], dict[str, Any] | None]
@@ -47,10 +48,11 @@ PostHook = Callable[[PipelineResult], PipelineResult | None]
 
 
 class TelemetryStore:
-    """Thread-safe ring buffer of AuditRecords + live KPI aggregation + WS broadcast."""
+    """Thread-safe ring buffer of AuditRecords + live KPI aggregation + optional StateStore + WS broadcast."""
 
-    def __init__(self, max_records: int = 500) -> None:
+    def __init__(self, max_records: int = 500, store: StateStore | None = None) -> None:
         self.max_records = max(10, int(max_records))
+        self._store = store
         self._lock = threading.RLock()
         self._records: deque[AuditRecord] = deque(maxlen=self.max_records)
         self._control_latencies: deque[float] = deque(maxlen=self.max_records)
@@ -63,7 +65,7 @@ class TelemetryStore:
             "shadow_eval": deque(maxlen=200),
         }
 
-        # Cumulative counters (monotonic across entire server uptime)
+        # Cumulative counters (hydrated from persistent daily rollup when StateStore is attached)
         self._total_requests: int = 0
         self._non_blocked_requests: int = 0
         self._blocked_count: int = 0
@@ -82,6 +84,33 @@ class TelemetryStore:
 
         # Active WebSocket subscriber queues: (queue, event_loop)
         self._subscribers: list[tuple[asyncio.Queue[dict[str, Any]], asyncio.AbstractEventLoop | None]] = []
+
+        if self._store is not None:
+            self._hydrate_from_store()
+
+    def _hydrate_from_store(self) -> None:
+        if self._store is None:
+            return
+        with self._lock:
+            totals = self._store.load_cumulative_totals()
+            self._total_requests = int(totals.get("total_requests", 0) or 0)
+            self._non_blocked_requests = int(totals.get("non_blocked_requests", 0) or 0)
+            self._blocked_count = int(totals.get("blocked_count", 0) or 0)
+            self._cache_hits = int(totals.get("cache_hits", 0) or 0)
+            self._prefix_aligned_count = int(totals.get("prefix_aligned_count", 0) or 0)
+            self._local_or_fast_routes = int(totals.get("local_or_fast_routes", 0) or 0)
+            self._shadow_drift_events = int(totals.get("shadow_drift_events", 0) or 0)
+            self._total_tokens_raw = int(totals.get("total_tokens_raw", 0) or 0)
+            self._total_tokens_opt = int(totals.get("total_tokens_opt", 0) or 0)
+            self._total_tokens_saved = int(totals.get("total_tokens_saved", 0) or 0)
+            self._total_tokens_out = int(totals.get("total_tokens_out", 0) or 0)
+            self._total_cost_usd = float(totals.get("total_cost_usd", 0.0) or 0.0)
+            self._total_baseline_cost_usd = float(totals.get("total_baseline_cost_usd", 0.0) or 0.0)
+            self._total_cost_saved_usd = float(totals.get("total_cost_saved_usd", 0.0) or 0.0)
+
+            for rec in self._store.load_recent_audits(limit=self.max_records):
+                self._records.append(rec)
+                self._control_latencies.append(max(0.0, float(rec.control_ms)))
 
     def subscribe(self, maxsize: int = 128) -> asyncio.Queue[dict[str, Any]]:
         """Register an async subscriber queue for live telemetry events."""
@@ -170,6 +199,9 @@ class TelemetryStore:
             if audit.shadow_drift is not None and audit.shadow_drift > 0.35:
                 self._shadow_drift_events += 1
 
+            if self._store is not None:
+                self._store.append_audit(audit)
+
             kpis = self.get_kpis()
 
         self._broadcast(
@@ -256,7 +288,11 @@ class TelemetryStore:
 
     def get_budget_status(self, daily_budget_usd: float) -> dict[str, Any]:
         with self._lock:
-            spent = round(self._total_cost_usd, 6)
+            spent = (
+                self._store.get_today_spend_usd()
+                if self._store is not None
+                else round(self._total_cost_usd, 6)
+            )
         budget = max(0.0, float(daily_budget_usd))
         remaining = round(max(0.0, budget - spent), 6)
         util_pct = round((spent / budget) * 100.0, 2) if budget > 0 else 0.0
@@ -290,8 +326,10 @@ class ControlPlanePipeline:
         bandit: ThompsonSamplingBandit | None = None,
         router: CostAwareRouter | None = None,
         telemetry: TelemetryStore | None = None,
+        state_store: StateStore | None = None,
     ) -> None:
         self.settings = settings or get_settings()
+        self.state_store = state_store
         self.guardrail = guardrail or DualSurfaceGuardrail(settings=self.settings)
         self.cache_aligner = cache_aligner or CacheAligner()
         self.semantic_cache = semantic_cache or SemanticCache(
@@ -307,7 +345,7 @@ class ControlPlanePipeline:
         )
         self.bandit = bandit or ThompsonSamplingBandit()
         self.router = router or CostAwareRouter(settings=self.settings, bandit=self.bandit)
-        self.telemetry = telemetry or TelemetryStore(max_records=500)
+        self.telemetry = telemetry or TelemetryStore(max_records=500, store=self.state_store)
 
         self._pre_hooks: list[PreHook] = []
         self._post_hooks: list[PostHook] = []

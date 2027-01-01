@@ -32,6 +32,7 @@ from src.control_plane.schemas import (
     PlaygroundAnalyzeRequest,
     RuntimeConfigUpdate,
 )
+from src.control_plane.storage import SQLiteStateStore, StateStore
 from src.gateway.anthropic_adapter import (
     anthropic_to_openai_request,
     openai_sse_to_anthropic_sse,
@@ -52,15 +53,37 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @dataclass
 class GatewayRuntime:
     settings: Settings
+    state_store: StateStore
     pipeline: ControlPlanePipeline
     specserve: SpecServeClient
     dispatcher: UpstreamDispatcher
     shadow_eval: AsyncShadowEvaluator
 
 
+def _resolve_db_path(cfg: Settings) -> str:
+    raw = str(cfg.db_path or "").strip()
+    if not raw or raw == ":memory:":
+        return ":memory:"
+    p = Path(raw)
+    if not p.is_absolute():
+        p = cfg.project_root / p
+    return str(p)
+
+
 def _build_runtime(settings: Settings | None = None) -> GatewayRuntime:
     cfg = settings or get_settings()
-    pipeline = ControlPlanePipeline(settings=cfg)
+    state_store = SQLiteStateStore(
+        db_path=_resolve_db_path(cfg),
+        retention_days=cfg.retention_days,
+        max_audit_rows=cfg.max_audit_rows,
+    )
+    pipeline = ControlPlanePipeline(settings=cfg, state_store=state_store)
+
+    # Restore persisted non-secret runtime knobs (routing bias, output policy, PII, shadow rate)
+    saved_cfg = state_store.load_runtime_config()
+    if saved_cfg:
+        pipeline.update_config(saved_cfg)
+
     specserve = SpecServeClient(
         base_url=cfg.specserve_url,
         enabled=cfg.specserve_enabled,
@@ -70,6 +93,20 @@ def _build_runtime(settings: Settings | None = None) -> GatewayRuntime:
         specserve_client=specserve,
         hedge_timeout_sec=cfg.hedge_timeout_sec,
     )
+
+    # Restore user-registered custom OpenAI-compatible models (metadata only; API keys stay in RAM/.env)
+    for cm in state_store.list_custom_models():
+        tier_val = cm["tier"] if cm["tier"] in {"local", "cheap_cloud", "frontier_cloud"} else "cheap_cloud"
+        dispatcher.register_custom_provider(
+            provider_id=cm["provider_id"],
+            model_name=cm["model_name"],
+            tier=tier_val,
+            base_url=cm.get("base_url", ""),
+            api_key="",
+        )
+        pipeline.router.register_custom_model(cm["provider_id"], cm["model_name"], tier_val)  # type: ignore[arg-type]
+        pipeline.bandit.register_provider(cm["provider_id"], tier=tier_val)
+
     shadow_eval = AsyncShadowEvaluator(
         dispatcher=dispatcher,
         telemetry_store=pipeline.telemetry,
@@ -79,6 +116,7 @@ def _build_runtime(settings: Settings | None = None) -> GatewayRuntime:
     )
     return GatewayRuntime(
         settings=cfg,
+        state_store=state_store,
         pipeline=pipeline,
         specserve=specserve,
         dispatcher=dispatcher,
@@ -106,6 +144,7 @@ async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         await rt.shadow_eval.drain(timeout=3.0)
         await rt.dispatcher.aclose()
         await rt.specserve.aclose()
+        rt.state_store.close()
 
 
 app = FastAPI(
@@ -944,8 +983,20 @@ async def get_metrics() -> dict[str, Any]:
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
         "configured_providers": _get_configured_providers(rt, spec_ok=spec_ok),
         "custom_models": rt.dispatcher.list_custom_providers(),
+        "storage": rt.state_store.get_storage_stats(),
         "shadow_eval": rt.shadow_eval.get_summary(),
         "specserve": rt.specserve.get_status(),
+    }
+
+
+@app.get("/api/usage/daily")
+def get_daily_usage(days: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+    rt = get_runtime()
+    summaries = rt.state_store.get_daily_summaries(days=days)
+    return {
+        "days": len(summaries),
+        "summaries": summaries,
+        "storage": rt.state_store.get_storage_stats(),
     }
 
 
@@ -966,6 +1017,12 @@ def register_custom_model(payload: CustomModelCreate) -> dict[str, Any]:
     )
     rt.pipeline.router.register_custom_model(pid, payload.model_name.strip(), payload.tier)
     rt.pipeline.bandit.register_provider(pid, tier=payload.tier)
+    rt.state_store.save_custom_model(
+        provider_id=pid,
+        model_name=payload.model_name.strip(),
+        tier=payload.tier,
+        base_url=payload.base_url.strip(),
+    )
     return {
         "status": "registered",
         "model": entry,
@@ -983,6 +1040,7 @@ def delete_custom_model(provider_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Custom provider '{provider_id}' not found.")
     rt.pipeline.router.unregister_custom_model(provider_id)
     rt.pipeline.bandit.unregister_provider(provider_id)
+    rt.state_store.delete_custom_model(provider_id)
     return {
         "status": "deleted",
         "provider_id": provider_id,
@@ -1025,6 +1083,7 @@ def get_benchmarks() -> dict[str, Any]:
 def update_config(patch: RuntimeConfigUpdate) -> dict[str, Any]:
     rt = get_runtime()
     updated = rt.pipeline.update_config(patch)
+    rt.state_store.save_runtime_config(updated)
     if patch.shadow_sample_rate is not None:
         rt.shadow_eval.sample_rate = float(updated["shadow_sample_rate"])
     return {

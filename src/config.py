@@ -227,6 +227,11 @@ class Settings(BaseModel):
     hedge_timeout_sec: float = Field(default=3.0, ge=0.1)
     upstream_timeout_sec: float = Field(default=60.0, ge=1.0)
 
+    # Bounded Persistent State Store (SQLite WAL + Auto-Retention)
+    db_path: str = "data/neurogate.db"
+    retention_days: int = Field(default=30, ge=1, le=3650)
+    max_audit_rows: int = Field(default=50_000, ge=100, le=2_000_000)
+
     # Paths
     project_root: Path = Field(default=PROJECT_ROOT)
     artifacts_dir: Path = Field(default=PROJECT_ROOT / "artifacts")
@@ -311,6 +316,9 @@ class Settings(BaseModel):
             daily_budget_usd=max(0.0, _env_float("DAILY_BUDGET_USD", 10.0)),
             hedge_timeout_sec=max(0.1, _env_float("HEDGE_TIMEOUT_SEC", 3.0)),
             upstream_timeout_sec=max(1.0, _env_float("UPSTREAM_TIMEOUT_SEC", 60.0)),
+            db_path=_env_str("DB_PATH", "data/neurogate.db"),
+            retention_days=max(1, _env_int("RETENTION_DAYS", 30)),
+            max_audit_rows=max(100, _env_int("MAX_AUDIT_ROWS", 50_000)),
             project_root=PROJECT_ROOT,
             artifacts_dir=artifacts_dir,
             calibration_dir=artifacts_dir / "calibration",
