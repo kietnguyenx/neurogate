@@ -197,6 +197,11 @@ class ThompsonSamplingBandit:
             self._arms[provider] = arm
             return arm
 
+    def unregister_provider(self, provider: str) -> bool:
+        """Remove a custom provider arm from the bandit registry."""
+        with self._lock:
+            return self._arms.pop(provider, None) is not None
+
     def _latency_factor(self, p95_ms: float) -> float:
         ratio = max(0.0, p95_ms) / self.latency_reference_ms
         return 1.0 / (1.0 + self.latency_penalty_weight * ratio)

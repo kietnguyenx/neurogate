@@ -27,6 +27,7 @@ from src.config import Settings, get_settings
 from src.control_plane.pipeline import ControlPlanePipeline
 from src.control_plane.schemas import (
     ChatCompletionRequest,
+    CustomModelCreate,
     PipelineResult,
     PlaygroundAnalyzeRequest,
     RuntimeConfigUpdate,
@@ -392,6 +393,8 @@ def list_models() -> dict[str, Any]:
         ("mock/neurogate-local", "neurogate-demo", "mock"),
         ("mock/neurogate-frontier", "neurogate-demo", "mock"),
     ]
+    for cm in rt.dispatcher.list_custom_providers():
+        model_specs.append((cm["model_name"], cm["provider_id"], cm["tier"]))
     seen: set[str] = set()
     data: list[dict[str, Any]] = []
     for mid, owner, tier in model_specs:
@@ -918,8 +921,50 @@ async def get_metrics() -> dict[str, Any]:
         "config": rt.pipeline.get_config_state(),
         "stations": rt.pipeline.get_station_details(specserve_available=spec_ok),
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
+        "custom_models": rt.dispatcher.list_custom_providers(),
         "shadow_eval": rt.shadow_eval.get_summary(),
         "specserve": rt.specserve.get_status(),
+    }
+
+
+@app.post("/api/models")
+def register_custom_model(payload: CustomModelCreate) -> dict[str, Any]:
+    rt = get_runtime()
+    raw_id = payload.provider_id.strip() or payload.model_name.strip()
+    pid = "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in raw_id.lower()).strip("_-")[:42]
+    if not pid or pid in {"block_403", "semantic_cache", "neurogate-auto"}:
+        raise HTTPException(status_code=422, detail="Invalid provider_id / model_name.")
+
+    entry = rt.dispatcher.register_custom_provider(
+        provider_id=pid,
+        model_name=payload.model_name.strip(),
+        tier=payload.tier,
+        base_url=payload.base_url.strip(),
+        api_key=payload.api_key.strip(),
+    )
+    rt.pipeline.router.register_custom_model(pid, payload.model_name.strip(), payload.tier)
+    rt.pipeline.bandit.register_provider(pid, tier=payload.tier)
+    return {
+        "status": "registered",
+        "model": entry,
+        "custom_models": rt.dispatcher.list_custom_providers(),
+        "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
+    }
+
+
+@app.delete("/api/models/{provider_id}")
+def delete_custom_model(provider_id: str) -> dict[str, Any]:
+    rt = get_runtime()
+    removed = rt.dispatcher.unregister_custom_provider(provider_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail=f"Custom provider '{provider_id}' not found.")
+    rt.pipeline.router.unregister_custom_model(provider_id)
+    rt.pipeline.bandit.unregister_provider(provider_id)
+    return {
+        "status": "deleted",
+        "provider_id": provider_id,
+        "custom_models": rt.dispatcher.list_custom_providers(),
+        "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
     }
 
 

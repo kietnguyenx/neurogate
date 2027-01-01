@@ -561,6 +561,7 @@ class UpstreamDispatcher:
         )
         upstream_read_timeout = float(self._get_attr("upstream_timeout_sec", 60.0))
         self._mock = MockProvider()
+        self._custom_providers: dict[str, ProviderConfig] = {}
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
             timeout=httpx.Timeout(connect=5.0, read=upstream_read_timeout, write=15.0, pool=5.0),
@@ -579,10 +580,59 @@ class UpstreamDispatcher:
             return self._settings.get(name, default)
         return getattr(self._settings, name, default)
 
+    def register_custom_provider(
+        self,
+        provider_id: str,
+        model_name: str,
+        tier: str = "cheap_cloud",
+        base_url: str = "",
+        api_key: str = "",
+    ) -> dict[str, Any]:
+        clean_url = base_url.strip().rstrip("/")
+        clean_key = api_key.strip() or ("local-no-key" if clean_url else "")
+        cfg = ProviderConfig(
+            name=provider_id,
+            base_url=clean_url or "mock://local",
+            api_key=clean_key or None,
+            default_model=model_name.strip(),
+            tier=tier,
+            is_mock=not bool(clean_url),
+        )
+        self._custom_providers[provider_id] = cfg
+        return {
+            "provider_id": cfg.name,
+            "model_name": cfg.default_model,
+            "tier": cfg.tier,
+            "base_url": "" if cfg.is_mock else cfg.base_url,
+            "has_api_key": bool(api_key.strip()),
+            "live_upstream": not cfg.is_mock,
+        }
+
+    def unregister_custom_provider(self, provider_id: str) -> bool:
+        return self._custom_providers.pop(provider_id, None) is not None
+
+    def list_custom_providers(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "provider_id": cfg.name,
+                "model_name": cfg.default_model,
+                "tier": cfg.tier,
+                "base_url": "" if cfg.is_mock else cfg.base_url,
+                "has_api_key": bool(cfg.api_key and cfg.api_key != "local-no-key"),
+                "live_upstream": not cfg.is_mock,
+            }
+            for cfg in self._custom_providers.values()
+        ]
+
     def resolve_provider(self, provider_name: str, model: str) -> ProviderConfig:
         """Resolve upstream endpoint & API key; auto-select mock when no key is present."""
         pname = (provider_name or "mock_local").lower().strip()
         mname = (model or "").strip()
+
+        # Check live runtime-registered custom models/providers first
+        for cid, cfg in self._custom_providers.items():
+            if pname == cid.lower() or (mname and mname.lower() == cfg.default_model.lower()):
+                return cfg
 
         if mname.startswith("mock/") or mname.startswith("neurogate-demo") or pname in {
             "mock",

@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=13" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
-  <script src="/static/app.js?v=13" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <script src="/static/app.js?v=14" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -111,48 +111,12 @@
             </div>
 
             <div class="deck-status-bar mono">
-              <span id="deckActiveLabel" class="muted-label">Click any agent below to fire a live request through Stations 1–4</span>
+              <span id="deckActiveLabel" class="muted-label">Listening for live traffic on /v1/chat/completions &amp; /v1/messages (test anytime in Playground)</span>
             </div>
 
             <div id="deckBody" class="deck-body" data-layout="vertical">
-              <!-- Live Agent Quick-Fire Triggers -->
-              <div class="agent-rail" role="group" aria-label="Test Agent Workloads">
-                <button type="button" class="agent-btn active" data-fire="querylens_sql">
-                  <span class="agent-btn-left">
-                    <span class="agent-icon" data-icon="sql" aria-hidden="true"></span>
-                    <span>QueryLens</span>
-                  </span>
-                  <span class="mono agent-tag">SQL</span>
-                </button>
-                <button type="button" class="agent-btn" data-fire="securedoc_legal">
-                  <span class="agent-btn-left">
-                    <span class="agent-icon" data-icon="doc" aria-hidden="true"></span>
-                    <span>SecureDoc-AI</span>
-                  </span>
-                  <span class="mono agent-tag">Legal RAG</span>
-                </button>
-                <button type="button" class="agent-btn" data-fire="codex_cache">
-                  <span class="agent-btn-left">
-                    <span class="agent-icon" data-icon="cli" aria-hidden="true"></span>
-                    <span>Codex CLI</span>
-                  </span>
-                  <span class="mono agent-tag">Code / Cache</span>
-                </button>
-                <button type="button" class="agent-btn" data-fire="pii_json">
-                  <span class="agent-btn-left">
-                    <span class="agent-icon" data-icon="claude" aria-hidden="true"></span>
-                    <span>Claude Code</span>
-                  </span>
-                  <span class="mono agent-tag">PII + JSON</span>
-                </button>
-                <button type="button" class="agent-btn" data-fire="indirect_injection">
-                  <span class="agent-btn-left">
-                    <span class="agent-icon" data-icon="shield" aria-hidden="true"></span>
-                    <span>RAG Attack</span>
-                  </span>
-                  <span class="mono agent-tag text-error">403 Test</span>
-                </button>
-              </div>
+              <!-- Live Connected Clients Rail (used in Horizontal mode; 100% dynamic from real traffic) -->
+              <div id="liveClientsRail" class="agent-rail" role="group" aria-label="Live Connected Clients"></div>
 
               <!-- Dynamic Multi-Stream Flow Stage (Grid + Subtle Canvas Backdrop + Pure SVG Fiber Flow) -->
               <div class="flow-column">
@@ -327,9 +291,30 @@
 
             <section class="panel-box" aria-labelledby="banditHeading">
               <div class="panel-head">
-                <h2 id="banditHeading" class="panel-title">LLM Fleet &amp; Thompson Sampling Bandit</h2>
-                <span id="banditSummary" class="mono muted-label">0 providers</span>
+                <div class="deck-head-left">
+                  <h2 id="banditHeading" class="panel-title">LLM Fleet &amp; Thompson Sampling Bandit</h2>
+                  <span id="banditSummary" class="mono muted-label">0 providers</span>
+                </div>
+                <button type="button" id="btnToggleAddModel" class="btn btn-compact mono">+ Add Model</button>
               </div>
+
+              <form id="addModelForm" class="add-model-form hidden" autocomplete="off">
+                <div class="add-model-grid">
+                  <input type="text" id="amModelName" class="text-input mono" placeholder="Model (e.g. deepseek-chat, llama3.2:3b)" required aria-label="Model name" />
+                  <select id="amTier" class="select-input mono" aria-label="Model cost tier">
+                    <option value="local">local ($0)</option>
+                    <option value="cheap_cloud" selected>cheap_cloud</option>
+                    <option value="frontier_cloud">frontier_cloud</option>
+                  </select>
+                  <input type="url" id="amBaseUrl" class="text-input mono" placeholder="Base URL (optional, e.g. http://localhost:11434/v1)" aria-label="OpenAI-compatible base URL" />
+                  <input type="password" id="amApiKey" class="text-input mono" placeholder="API Key (optional, RAM only)" aria-label="API Key" />
+                </div>
+                <div class="add-model-actions">
+                  <span class="muted-label">Adds live OpenAI-compatible arm to Router, Signal Deck &amp; Playground</span>
+                  <button type="button" id="btnCancelAddModel" class="btn btn-compact btn-ghost">Cancel</button>
+                  <button type="submit" id="btnSubmitAddModel" class="btn btn-compact btn-primary">Register Model</button>
+                </div>
+              </form>
 
               <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="banditHeading">
                 <table class="data-table bandit-table">

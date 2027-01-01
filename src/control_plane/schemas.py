@@ -152,3 +152,14 @@ class PlaygroundAnalyzeRequest(BaseModel):
     output_policy: Literal["off", "lite", "balanced", "strict"] | None = None
     cost_quality_bias: float | None = Field(default=None, ge=0.0, le=1.0)
     pii_redaction_enabled: bool | None = None
+
+
+class CustomModelCreate(BaseModel):
+    """Runtime registration payload for `POST /api/models`."""
+
+    model_name: str = Field(min_length=1, max_length=120)
+    provider_id: str = Field(default="", max_length=48)
+    tier: Literal["local", "cheap_cloud", "frontier_cloud"] = "cheap_cloud"
+    base_url: str = Field(default="", max_length=256)
+    api_key: str = Field(default="", max_length=256)
+

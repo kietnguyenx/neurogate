@@ -474,3 +474,38 @@ def test_explicit_model_selection_honored_in_playground_and_completions(client: 
     assert kpis["total_tokens_out"] > 0
 
 
+def test_runtime_custom_model_registration_and_deletion(client: TestClient) -> None:
+    r_add = client.post(
+        "/api/models",
+        json={
+            "model_name": "llama3.2:3b",
+            "provider_id": "ollama_llama3",
+            "tier": "local",
+            "base_url": "",
+        },
+    )
+    assert r_add.status_code == 200
+    assert r_add.json()["model"]["provider_id"] == "ollama_llama3"
+
+    # Model appears in /v1/models and routes cleanly
+    model_ids = {m["id"] for m in client.get("/v1/models").json()["data"]}
+    assert "llama3.2:3b" in model_ids
+
+    r_call = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "llama3.2:3b",
+            "messages": [{"role": "user", "content": "Ping local model"}],
+        },
+    )
+    assert r_call.status_code == 200
+    assert r_call.headers["X-NeuroGate-Model"] == "llama3.2:3b"
+    assert r_call.headers["X-NeuroGate-Route"] == "local"
+
+    # Clean deletion
+    r_del = client.delete("/api/models/ollama_llama3")
+    assert r_del.status_code == 200
+    assert all(m["provider_id"] != "ollama_llama3" for m in r_del.json()["custom_models"])
+
+
+

@@ -238,6 +238,7 @@ class CostAwareRouter:
         # Base conformal thresholds (loaded from calibration JSON when available)
         self.t_low: float = 0.34
         self.t_high: float = 0.66
+        self._custom_models: dict[str, tuple[str, Literal["local", "cheap_cloud", "frontier_cloud"]]] = {}
         self.alpha_fn: float = 0.05
         self.alpha_fp: float = 0.05
 
@@ -391,16 +392,40 @@ class CostAwareRouter:
         t_high_eff = float(np.clip(self.t_high + shift, t_low_eff, 0.95))
         return round(t_low_eff, 4), round(t_high_eff, 4)
 
+    def register_custom_model(
+        self,
+        provider_id: str,
+        model_name: str,
+        tier: Literal["local", "cheap_cloud", "frontier_cloud"],
+    ) -> None:
+        self._custom_models[model_name.lower().strip()] = (provider_id, tier)
+        self._custom_models[provider_id.lower().strip()] = (provider_id, tier)
+
+    def unregister_custom_model(self, provider_id: str) -> None:
+        pid = provider_id.lower().strip()
+        self._custom_models = {
+            k: v for k, v in self._custom_models.items() if v[0].lower() != pid and k != pid
+        }
+
     def _tier_candidates(
         self, tier: Literal["local", "cheap_cloud", "frontier_cloud"]
     ) -> list[tuple[str, str]]:
         """Return ``[(provider_arm_name, model_name), ...]`` available for a tier."""
         s = self.settings
+        custom_cands: list[tuple[str, str]] = []
+        seen_pids: set[str] = set()
+        for m_key, (pid, m_tier) in self._custom_models.items():
+            if m_tier == tier and pid not in seen_pids and m_key != pid.lower():
+                seen_pids.add(pid)
+                custom_cands.append((pid, m_key))
+
         if tier == "local":
-            return [("local_specserve", s.specserve_model)]
+            return custom_cands + [("local_specserve", s.specserve_model)]
 
         has_keys = s.has_live_cloud_keys()
         if not has_keys:
+            if custom_cands:
+                return custom_cands
             if tier == "cheap_cloud":
                 return [("mock_local", "mock/cheap")]
             return [("mock_frontier", "mock/frontier")]
@@ -500,8 +525,10 @@ class CostAwareRouter:
             selected_provider = "mock_local" if tier in {"local", "cheap_cloud"} else "mock_frontier"
             selected_model = "mock/local" if tier == "local" else ("mock/cheap" if tier == "cheap_cloud" else "mock/frontier")
         elif explicit_pin:
-            # Respect explicit user/client model selection while preserving full Guardrail/Trim/Conformal telemetry
-            if any(k in req_lower for k in ("local", "specserve", "qwen", "ollama", "vllm")):
+            # First check live custom-registered models added via /api/models
+            if req_lower in self._custom_models:
+                selected_provider, tier = self._custom_models[req_lower]
+            elif any(k in req_lower for k in ("local", "specserve", "qwen", "ollama", "vllm")):
                 tier = "local"
                 selected_provider = "local_specserve"
             elif any(k in req_lower for k in ("flash", "mini", "lite", "haiku", "nano", "small", "deepseek-chat", "llama-3", "grok-3-mini")):

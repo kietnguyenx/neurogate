@@ -14,14 +14,6 @@
 const SLA_MS = 30.0;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const AGENTS = [
-  { key: "querylens_sql", label: "QueryLens", tag: "SQL" },
-  { key: "securedoc_legal", label: "SecureDoc-AI", tag: "Legal RAG" },
-  { key: "codex_cache", label: "Codex CLI", tag: "Code / Cache" },
-  { key: "pii_json", label: "Claude Code", tag: "PII + JSON" },
-  { key: "indirect_injection", label: "RAG Attack", tag: "403 Test", isAttack: true },
-];
-
 const PRESETS = {
   querylens_sql: {
     label: "QueryLens",
@@ -87,9 +79,9 @@ const state = {
   benchmarks: null,
   auditRecords: [],
   config: { cost_quality_bias: 0.5, output_policy: "balanced", pii_redaction_enabled: true, shadow_sample_rate: 0.05 },
-  stationMs: [2.1, 0.4, 1.8, 2.0],
-  activeStreams: [], // Deduplicated live streams keyed by requestId
-  pendingPreset: null,
+  stationMs: [0.0, 0.0, 0.0, 0.0],
+  activeStreams: [], // 100% real live streams deduplicated by requestId
+  customModelIds: new Set(),
   pareto: { mode: "both", selectedIdx: 0, points: [], cleanup: null },
   charts: { spendIdx: 0, tokenSeg: "crusher", latIdx: 0 },
   ws: null,
@@ -466,95 +458,124 @@ function resolveDestIdForEvent(provider, tier, guardrailAction, cacheHit) {
   return dests.find((d) => d.source === "s4")?.id || "semantic_cache";
 }
 
-function pushLiveStream({ requestId, agentIdx, agentName, destId, modelLabel, tier, ms, replaceSingle = false }) {
+function clientIconKind(name) {
+  const s = String(name || "").toLowerCase();
+  if (s.includes("claude") || s.includes("anthropic")) return "claude";
+  if (s.includes("querylens") || s.includes("sql")) return "sql";
+  if (s.includes("securedoc") || s.includes("legal")) return "doc";
+  if (s.includes("attack") || s.includes("block")) return "shield";
+  return "cli";
+}
+
+function getLiveClients() {
+  const counts = new Map();
+  state.auditRecords.forEach((r) => {
+    const name = (r.client_name || "API Client").trim();
+    counts.set(name, (counts.get(name) || 0) + 1);
+  });
+  state.activeStreams.forEach((s) => {
+    if (s.agentName && !counts.has(s.agentName)) counts.set(s.agentName, 1);
+  });
+  return Array.from(counts.entries()).slice(0, 5).map(([label, count]) => ({ label, count }));
+}
+
+function pushLiveStream({ requestId, agentName, destId, modelLabel, tier, ms }) {
   const now = Date.now();
   const dests = buildDynamicDestinations();
   const matchedDest = dests.find((d) => d.id === destId);
   const canonicalTier = matchedDest ? matchedDest.tier : tier;
   const entry = {
-    requestId: requestId || `local-${now}`,
-    agentIdx: clamp(num(agentIdx, 0), 0, AGENTS.length - 1),
-    agentName: agentName || AGENTS[0].label,
+    requestId: requestId || `live-${now}`,
+    agentName: (agentName || "API Client").trim(),
     destId,
     modelLabel: modelLabel || formatProviderName(destId),
     tier: canonicalTier,
-    ms: num(ms, 4.5),
+    ms: num(ms, 0),
     ts: now,
     dur: "0.80s",
   };
 
-  // Deduplicate strictly by requestId so WS + fetch never double-draw the same request!
   const existingIdx = state.activeStreams.findIndex((s) => s.requestId === entry.requestId);
   if (existingIdx >= 0) {
     state.activeStreams[existingIdx] = entry;
     return;
   }
-
-  if (replaceSingle) {
-    state.activeStreams = [entry];
-    return;
-  }
-
-  // Only stack multiple streams if distinct requestIds genuinely arrive concurrently (<1.2s)
-  const fresh = state.activeStreams.filter((s) => now - s.ts < 1200 && !(s.agentIdx === entry.agentIdx && s.destId === entry.destId));
+  const fresh = state.activeStreams.filter((s) => now - s.ts < 1200 && !(s.agentName === entry.agentName && s.destId === entry.destId));
   fresh.unshift(entry);
   state.activeStreams = fresh.slice(0, 4);
 }
 
+function renderLiveClientsRail() {
+  const rail = byId("liveClientsRail");
+  if (!rail) return;
+  const clients = getLiveClients();
+  if (!clients.length) {
+    const btn = el(
+      "button",
+      { type: "button", className: "agent-btn" },
+      el("span", { className: "agent-btn-left" }, createIconSvg("cli", 14), "Open Playground"),
+      el("span", { className: "mono agent-tag", text: "Test ->" })
+    );
+    btn.addEventListener("click", () => selectTab("playground"));
+    rail.replaceChildren(btn);
+    return;
+  }
+  const activeNames = new Set(state.activeStreams.map((s) => s.agentName));
+  rail.replaceChildren(
+    ...clients.map((cl) => {
+      const btn = el(
+        "button",
+        { type: "button", className: `agent-btn${activeNames.has(cl.label) ? " active" : ""}` },
+        el("span", { className: "agent-btn-left" }, createIconSvg(clientIconKind(cl.label), 14), cl.label),
+        el("span", { className: "mono agent-tag", text: `${cl.count} req` })
+      );
+      btn.addEventListener("click", () => selectTab("audit"));
+      return btn;
+    })
+  );
+}
+
 /* ============================================================================
- * Dynamic Optical Signal Deck Renderer (Vertical 3-Tier & Horizontal Modes)
- * Pure optical fiber flow — ZERO round path dots, ZERO overlapping cards!
+ * Dynamic Optical Signal Deck Renderer (100% Production Live Clients & Fleet!)
+ * Pure optical fiber flow — ZERO fake hardcoded presets, ZERO path dots!
  * ========================================================================== */
 
 function renderSignalFlowSvg() {
   const svg = byId("signalFlowSvg");
   if (!svg) return;
+  renderLiveClientsRail();
 
   const c = themeColors();
   const dests = buildDynamicDestinations();
   const destIndexById = new Map(dests.map((d, i) => [d.id, i]));
-
-  // Active streams (if none yet, calm idle state with subtle last-selected route highlight)
-  const streams = state.activeStreams.length
-    ? state.activeStreams
-    : [{
-      agentIdx: 0,
-      agentName: "QueryLens",
-      destId: dests[Math.min(3, dests.length - 1)]?.id || "semantic_cache",
-      modelLabel: dests[Math.min(3, dests.length - 1)]?.label || "Semantic Cache",
-      tier: dests[Math.min(3, dests.length - 1)]?.tier || "cheap_cloud",
-      ms: num(state.stationMs.reduce((a, b) => a + b, 0), 6.2),
-      dur: "0.85s",
-      idleDefault: true,
-    }];
+  const liveClients = getLiveClients();
+  const clientIdxByName = new Map(liveClients.map((cl, i) => [cl.label, i]));
 
   const activeAgentColor = new Map();
   const activeDestMap = new Map();
   const resolvedStreams = [];
-  streams.forEach((s) => {
+  state.activeStreams.forEach((s) => {
     const dIdx = destIndexById.get(s.destId);
     if (dIdx === undefined) return;
     const dest = dests[dIdx];
-    const col = tierColor(dest.tier, c); // Single canonical color source for entire wire!
-    const enriched = { ...s, dIdx, dest, col };
+    const col = tierColor(dest.tier, c);
+    const agIdx = clientIdxByName.get(s.agentName) ?? 0;
+    const enriched = { ...s, agIdx, dIdx, dest, col };
     resolvedStreams.push(enriched);
-    if (!activeAgentColor.has(s.agentIdx)) activeAgentColor.set(s.agentIdx, col);
+    if (!activeAgentColor.has(agIdx)) activeAgentColor.set(agIdx, col);
     if (!activeDestMap.has(dIdx)) activeDestMap.set(dIdx, []);
     activeDestMap.get(dIdx).push(enriched);
   });
 
   const nodes = [];
   const ms = state.stationMs;
-  const hasBlock = resolvedStreams.some((s) => s.destId === "block_403" && !s.idleDefault);
-  const hasCache = resolvedStreams.some((s) => s.destId === "semantic_cache" && !s.idleDefault);
+  const hasBlock = resolvedStreams.some((s) => s.destId === "block_403");
+  const hasCache = resolvedStreams.some((s) => s.destId === "semantic_cache");
   const s1ToS2Colors = [...new Set(resolvedStreams.filter((s) => s.destId !== "block_403").map((s) => s.col))];
   const s2ToS4Streams = resolvedStreams.filter((s) => s.destId !== "block_403" && s.destId !== "semantic_cache");
   const s2ToS4Colors = [...new Set(s2ToS4Streams.map((s) => s.col))];
 
   if (state.deckLayout === "vertical") {
-    // ------------------------------------------------------------------------
-    // COMPACT VERTICAL 3-TIER WATERFALL (Native 1:1 Crisp Scale, Auto 1/2 Rows)
-    // ------------------------------------------------------------------------
     const W = 940;
     const nDest = dests.length;
     const twoRows = nDest > 5;
@@ -565,10 +586,18 @@ function renderSignalFlowSvg() {
     const H = twoRows ? 326 : 268;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    const agXs = [110, 290, 470, 650, 830];
     const stXs = [90, 290, 490, 690];
     const stCenters = [168, 368, 568, 768];
-    const agIcons = ["sql", "doc", "cli", "claude", "shield"];
+
+    // Layer 1 positions: dynamically centered for 1..5 real clients (or 1 Listening card when idle!)
+    const nCl = liveClients.length;
+    const clCardW = nCl === 0 ? 320 : 162;
+    const clGap = 14;
+    const clTotalW = nCl === 0 ? clCardW : nCl * clCardW + (nCl - 1) * clGap;
+    const clStartX = (W - clTotalW) / 2;
+    const agXs = nCl === 0
+      ? [W / 2]
+      : liveClients.map((_, i) => clStartX + i * (clCardW + clGap) + clCardW / 2);
 
     const destPos = dests.map((_, i) => {
       const isRow2 = twoRows && i >= row1Count;
@@ -583,9 +612,8 @@ function renderSignalFlowSvg() {
       };
     });
 
-    // Clean corner tier labels positioned strictly outside wire corridors (zero text/wire overlap!)
     nodes.push(
-      svgEl("text", { x: 14, y: 14, fill: c.muted, "font-size": 9.2, class: "mono" }, "AGENTS"),
+      svgEl("text", { x: 14, y: 14, fill: c.muted, "font-size": 9.2, class: "mono" }, nCl ? `LIVE CLIENTS (${nCl})` : "LIVE CLIENTS (IDLE)"),
       svgEl("text", { x: 926, y: 94, fill: c.muted, "font-size": 9.2, "text-anchor": "end", class: "mono" }, "CONTROL PLANE"),
       svgEl("text", { x: 14, y: 200, fill: c.muted, "font-size": 9.2, class: "mono" }, `ROUTING TARGETS (${nDest})`)
     );
@@ -604,15 +632,15 @@ function renderSignalFlowSvg() {
       nodes.push(svgEl("line", { x1, y1: 125, x2: x1 + 44, y2: 125, stroke: c.border, "stroke-width": 1.1, opacity: 0.55 }));
     });
 
-    // Active Optical Fibers: Agents -> S1 Guard (ZERO round dots, 100% consistent color!)
+    // Active Optical Fibers: Real Clients -> S1 Guard
     resolvedStreams.forEach((s, idx) => {
       const col = s.col;
-      const ax = agXs[s.agentIdx];
+      const ax = agXs[s.agIdx] ?? W / 2;
       const off = (idx - (resolvedStreams.length - 1) / 2) * 7;
       const d = `M ${ax} 52 C ${ax} 76, ${stCenters[0] + off} 74, ${stCenters[0] + off} 100`;
       nodes.push(
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: s.idleDefault ? 0.08 : 0.14, "stroke-linecap": "round" }),
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.5 : 1.9, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: 0.14, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 1.9, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
       );
     });
 
@@ -649,49 +677,61 @@ function renderSignalFlowSvg() {
       const midY = p.row === 2 ? 184 : 176;
       const d = `M ${srcX} 150 C ${srcX} ${midY}, ${p.cx} ${midY}, ${p.cx} ${p.topY}`;
       nodes.push(
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: s.idleDefault ? 0.08 : 0.14, "stroke-linecap": "round" }),
-        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": s.idleDefault ? 1.6 : 2.0, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 4.2, opacity: 0.14, "stroke-linecap": "round" }),
+        svgEl("path", { d, fill: "none", stroke: col, "stroke-width": 2.0, class: "fiber-line", style: `--dur:${s.dur};`, "stroke-linecap": "round" })
       );
     });
 
-    // Layer 1: Compact Interactive Agent Cards (with Icon + Tag!)
-    AGENTS.forEach((ag, i) => {
-      const x = agXs[i];
-      const col = activeAgentColor.get(i);
-      const x0 = x - 80;
-      const fo = svgEl("foreignObject", { x: x0 + 9, y: 29, width: 15, height: 15 });
-      const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
-      iconBox.style.color = col || c.muted;
-      iconBox.append(createIconSvg(agIcons[i], 14));
-      fo.append(iconBox);
-
+    // Layer 1: Live Connected Clients (or sleek Listening CTA when 0 requests!)
+    if (nCl === 0) {
+      const x0 = W / 2 - clCardW / 2;
       const g = svgEl("g", { style: "cursor:pointer;" });
       g.append(
-        svgEl("rect", { x: x0, y: 22, width: 160, height: 30, rx: 6, fill: col ? c.hover : c.card, stroke: col || c.border, "stroke-width": col ? 1.4 : 1 }),
-        fo,
-        svgEl("text", { x: x0 + 28, y: 40.5, fill: col ? c.fg : c.muted, "font-size": 11, "font-weight": 600 }, ag.label),
-        svgEl("text", { x: x0 + 152, y: 40.5, fill: ag.isAttack ? c.rose : c.muted, "font-size": 9.2, "text-anchor": "end", class: "mono" }, ag.tag.split(" ")[0])
+        svgEl("rect", { x: x0, y: 22, width: clCardW, height: 30, rx: 6, fill: c.card, stroke: c.borderStrong, "stroke-width": 1, "stroke-dasharray": "4 3" }),
+        svgEl("text", { x: W / 2, y: 40.5, fill: c.muted, "font-size": 10.5, "text-anchor": "middle", class: "mono" }, "Listening on /v1/* · Open Playground ->")
       );
-      g.addEventListener("click", () => fireLiveAgentPreset(ag.key));
+      g.addEventListener("click", () => selectTab("playground"));
       nodes.push(g);
-    });
+    } else {
+      liveClients.forEach((cl, i) => {
+        const x = agXs[i];
+        const col = activeAgentColor.get(i);
+        const x0 = x - clCardW / 2;
+        const fo = svgEl("foreignObject", { x: x0 + 9, y: 29, width: 15, height: 15 });
+        const iconBox = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+        iconBox.style.color = col || c.muted;
+        iconBox.append(createIconSvg(clientIconKind(cl.label), 14));
+        fo.append(iconBox);
 
-    // Layer 2: Compact 4 CPU Control Plane Stations
+        const g = svgEl("g", { style: "cursor:pointer;" });
+        g.append(
+          svgEl("rect", { x: x0, y: 22, width: clCardW, height: 30, rx: 6, fill: col ? c.hover : c.card, stroke: col || c.border, "stroke-width": col ? 1.4 : 1 }),
+          fo,
+          svgEl("text", { x: x0 + 28, y: 40.5, fill: col ? c.fg : c.muted, "font-size": 11, "font-weight": 600 }, cl.label.slice(0, 14)),
+          svgEl("text", { x: x0 + clCardW - 9, y: 40.5, fill: col || c.muted, "font-size": 9.2, "text-anchor": "end", class: "mono" }, `${cl.count}×`)
+        );
+        g.addEventListener("click", () => selectTab("audit"));
+        nodes.push(g);
+      });
+    }
+
+    // Layer 2: 4 CPU Control Plane Stations
+    const hasTraffic = resolvedStreams.length > 0;
     const stationSpecs = [
-      { x: stXs[0], name: "S1 Guard", sub: hasBlock ? `403 Halt · ${ms[0].toFixed(1)}ms` : `Direct+Ind · ${ms[0].toFixed(1)}ms`, col: hasBlock ? c.rose : c.mint },
-      { x: stXs[1], name: "S2 Cache", sub: hasCache ? `HIT <1ms · $0` : `KV Prefix · ${ms[1].toFixed(1)}ms`, col: hasCache ? c.mint : c.sky },
-      { x: stXs[2], name: "S3 Trim", sub: `Crusher · ${ms[2].toFixed(1)}ms`, col: c.primary },
-      { x: stXs[3], name: "S4 Router", sub: `Conformal · ${ms[3].toFixed(1)}ms`, col: c.amber },
+      { x: stXs[0], name: "S1 Guard", sub: hasBlock ? `403 Halt · ${ms[0].toFixed(1)}ms` : `Direct+Ind · ${ms[0].toFixed(1)}ms`, col: hasBlock ? c.rose : (hasTraffic ? c.mint : c.borderStrong) },
+      { x: stXs[1], name: "S2 Cache", sub: hasCache ? `HIT <1ms · $0` : `KV Prefix · ${ms[1].toFixed(1)}ms`, col: hasCache ? c.mint : (hasTraffic ? c.sky : c.borderStrong) },
+      { x: stXs[2], name: "S3 Trim", sub: `Crusher · ${ms[2].toFixed(1)}ms`, col: hasTraffic ? c.primary : c.borderStrong },
+      { x: stXs[3], name: "S4 Router", sub: `Conformal · ${ms[3].toFixed(1)}ms`, col: hasTraffic ? c.amber : c.borderStrong },
     ];
     stationSpecs.forEach((st) => {
       nodes.push(
         svgEl("rect", { x: st.x, y: 100, width: 156, height: 50, rx: 8, fill: c.card, stroke: st.col, "stroke-width": 1.3 }),
         svgEl("text", { x: st.x + 78, y: 121, fill: c.fg, "font-size": 11.5, "font-weight": 700, "text-anchor": "middle" }, st.name),
-        svgEl("text", { x: st.x + 78, y: 138, fill: st.col, "font-size": 10, "text-anchor": "middle", class: "mono" }, st.sub)
+        svgEl("text", { x: st.x + 78, y: 138, fill: hasTraffic ? st.col : c.muted, "font-size": 10, "text-anchor": "middle", class: "mono" }, st.sub)
       );
     });
 
-    // Layer 3: Compact Dynamic LLM Fleet Cards (Top-right badge -> zero subtitle collision!)
+    // Layer 3: Dynamic LLM Fleet Cards (auto-reflects .env + live /api/models additions!)
     dests.forEach((d, i) => {
       const p = destPos[i];
       const hitList = activeDestMap.get(i) || [];
@@ -709,10 +749,10 @@ function renderSignalFlowSvg() {
       g.append(
         svgEl("rect", { x: x0, y: p.topY, width: cardW, height: cardH, rx: 7, fill: on ? c.hover : c.card, stroke: on ? col : c.border, "stroke-width": on ? 1.6 : 1 }),
         fo,
-        svgEl("text", { x: x0 + 27, y: p.topY + 19, fill: on ? c.fg : c.muted, "font-size": 10.5, "font-weight": 600 }, d.label.slice(0, on && !hitList[0].idleDefault ? 14 : 18)),
+        svgEl("text", { x: x0 + 27, y: p.topY + 19, fill: on ? c.fg : c.muted, "font-size": 10.5, "font-weight": 600 }, d.label.slice(0, on ? 14 : 18)),
         svgEl("text", { x: x0 + 27, y: p.topY + 34, fill: on ? col : c.muted, "font-size": 9.4, class: "mono" }, d.sub)
       );
-      if (on && !hitList[0].idleDefault) {
+      if (on) {
         const badgeTxt = d.tier === "block" ? "HALT" : `${hitList.length}×`;
         g.append(
           svgEl("rect", { x: x0 + cardW - 32, y: p.topY + 7, width: 25, height: 14, rx: 3.5, fill: c.surface, stroke: col, "stroke-width": 0.9 }),
@@ -722,9 +762,7 @@ function renderSignalFlowSvg() {
       nodes.push(g);
     });
   } else {
-    // ------------------------------------------------------------------------
-    // HORIZONTAL COMPACT MODE (Auto 1-Column or 2-Column Dynamic Right Fleet!)
-    // ------------------------------------------------------------------------
+    // HORIZONTAL COMPACT MODE
     const nDest = dests.length;
     const twoCols = nDest > 6;
     const col1Count = twoCols ? Math.ceil(nDest / 2) : nDest;
@@ -744,18 +782,17 @@ function renderSignalFlowSvg() {
     });
 
     const s4Right = 416;
-    const stX = [42, 134, 226, 338]; // S1, S2, S3 boxes (74px wide), S4 circle (cx=376, r=38)
+    const stX = [42, 134, 226, 338];
+    const hasTraffic = resolvedStreams.length > 0;
+    const primaryCol = resolvedStreams[0]?.col || c.borderStrong;
 
-    // Input bus & horizontal connectors
-    const primaryCol = resolvedStreams[0]?.col || c.sky;
     nodes.push(
-      svgEl("path", { d: `M 8 ${midY} L 42 ${midY}`, fill: "none", stroke: primaryCol, "stroke-width": 2.1, class: "fiber-line" }),
-      svgEl("line", { x1: 116, y1: midY, x2: 134, y2: midY, stroke: s1ToS2Colors[0] || c.border, "stroke-width": 1.8 }),
-      svgEl("line", { x1: 208, y1: midY, x2: 226, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.8 }),
-      svgEl("line", { x1: 300, y1: midY, x2: 338, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.8 })
+      svgEl("path", { d: `M 8 ${midY} L 42 ${midY}`, fill: "none", stroke: primaryCol, "stroke-width": hasTraffic ? 2.1 : 1.2, class: hasTraffic ? "fiber-line" : "" }),
+      svgEl("line", { x1: 116, y1: midY, x2: 134, y2: midY, stroke: s1ToS2Colors[0] || c.border, "stroke-width": 1.6 }),
+      svgEl("line", { x1: 208, y1: midY, x2: 226, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.6 }),
+      svgEl("line", { x1: 300, y1: midY, x2: 338, y2: midY, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.6 })
     );
 
-    // Idle & Active output wires (Zero round dots!)
     dests.forEach((d, i) => {
       const p = destPos[i];
       const on = activeDestMap.has(i);
@@ -765,42 +802,30 @@ function renderSignalFlowSvg() {
         : d.source === "s2"
           ? `M 171 ${midY - 30} C 171 ${p.cy}, ${p.x - 42} ${p.cy}, ${p.x} ${p.cy}`
           : `M ${s4Right} ${midY} C ${s4Right + 32} ${midY}, ${p.x - 36} ${p.cy}, ${p.x} ${p.cy}`;
-      if (on) {
-        nodes.push(svgEl("path", { d: pathD, fill: "none", stroke: col, "stroke-width": 4.8, opacity: 0.14 }));
-      }
-      nodes.push(svgEl("path", {
-        d: pathD,
-        fill: "none",
-        stroke: on ? col : c.border,
-        "stroke-width": on ? 2.1 : 1,
-        opacity: on ? 1 : 0.45,
-        class: on ? "fiber-line" : "",
-      }));
+      if (on) nodes.push(svgEl("path", { d: pathD, fill: "none", stroke: col, "stroke-width": 4.8, opacity: 0.14 }));
+      nodes.push(svgEl("path", { d: pathD, fill: "none", stroke: on ? col : c.border, "stroke-width": on ? 2.1 : 1, opacity: on ? 1 : 0.45, class: on ? "fiber-line" : "" }));
     });
 
-    // S1, S2, S3 Boxes
     [
-      { x: stX[0], name: "S1 Guard", sub: "Direct+Ind", val: ms[0], col: hasBlock ? c.rose : c.mint },
-      { x: stX[1], name: "S2 Cache", sub: "KV+Sem", val: ms[1], col: hasCache ? c.mint : c.sky },
-      { x: stX[2], name: "S3 Trim", sub: "Crusher", val: ms[2], col: c.primary },
+      { x: stX[0], name: "S1 Guard", sub: "Direct+Ind", val: ms[0], col: hasBlock ? c.rose : (hasTraffic ? c.mint : c.borderStrong) },
+      { x: stX[1], name: "S2 Cache", sub: "KV+Sem", val: ms[1], col: hasCache ? c.mint : (hasTraffic ? c.sky : c.borderStrong) },
+      { x: stX[2], name: "S3 Trim", sub: "Crusher", val: ms[2], col: hasTraffic ? c.primary : c.borderStrong },
     ].forEach((st) => {
       nodes.push(
-        svgEl("rect", { x: st.x, y: midY - 30, width: 74, height: 60, rx: 8, fill: c.card, stroke: st.col, "stroke-width": 1.4 }),
+        svgEl("rect", { x: st.x, y: midY - 30, width: 74, height: 60, rx: 8, fill: c.card, stroke: st.col, "stroke-width": 1.3 }),
         svgEl("text", { x: st.x + 37, y: midY - 10, fill: c.fg, "font-size": 10.5, "font-weight": 700, "text-anchor": "middle" }, st.name),
         svgEl("text", { x: st.x + 37, y: midY + 4, fill: c.muted, "font-size": 8.8, "text-anchor": "middle", class: "mono" }, st.sub),
-        svgEl("text", { x: st.x + 37, y: midY + 20, fill: st.col, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(st.val).toFixed(1)}ms`)
+        svgEl("text", { x: st.x + 37, y: midY + 20, fill: hasTraffic ? st.col : c.muted, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(st.val).toFixed(1)}ms`)
       );
     });
 
-    // S4 Router Circle
     nodes.push(
-      svgEl("circle", { cx: 377, cy: midY, r: 38, fill: c.card, stroke: s2ToS4Colors[0] || c.border, "stroke-width": 1.6 }),
+      svgEl("circle", { cx: 377, cy: midY, r: 38, fill: c.card, stroke: s2ToS4Colors[0] || c.borderStrong, "stroke-width": 1.5 }),
       svgEl("text", { x: 377, y: midY - 8, fill: c.fg, "font-size": 10.5, "font-weight": 700, "text-anchor": "middle" }, "S4 Router"),
       svgEl("text", { x: 377, y: midY + 6, fill: c.muted, "font-size": 8.5, "text-anchor": "middle", class: "mono" }, "Conformal"),
       svgEl("text", { x: 377, y: midY + 20, fill: s2ToS4Colors[0] || c.muted, "font-size": 10, "font-weight": 600, "text-anchor": "middle", class: "mono" }, `${num(ms[3]).toFixed(1)}ms`)
     );
 
-    // Dynamic Right-Side Destination Cards
     dests.forEach((d, i) => {
       const p = destPos[i];
       const on = activeDestMap.has(i);
@@ -896,80 +921,13 @@ function startBackdropCanvas() {
   drawFrame();
 }
 
-async function fireLiveAgentPreset(presetKey) {
-  const preset = PRESETS[presetKey];
-  if (!preset) return;
-
-  const agIdx = Math.max(0, AGENTS.findIndex((a) => a.key === presetKey));
-  state.pendingPreset = { key: presetKey, agentIdx: agIdx, label: preset.label, ts: Date.now() };
-  document.querySelectorAll(".agent-btn").forEach((b) => b.classList.toggle("active", b.dataset.fire === presetKey));
-  const lbl = byId("deckActiveLabel");
-  if (lbl) lbl.textContent = `Dispatching live request for ${preset.label} through /v1/chat/completions...`;
-
-  const messages = [];
-  if (preset.context) messages.push({ role: "tool", tool_call_id: "deck_ctx", content: preset.context });
-  messages.push({ role: "user", content: preset.user_prompt });
-
-  try {
-    const res = await fetch("/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-NeuroGate-Client": preset.label,
-      },
-      body: JSON.stringify({ model: "neurogate-auto", messages, stream: false }),
-    });
-    const reqId = res.headers.get("X-NeuroGate-Request-Id") || "";
-    const tier = res.headers.get("X-NeuroGate-Route") || (res.status === 403 ? "blocked" : "cheap_cloud");
-    const provider = res.headers.get("X-NeuroGate-Provider") || "";
-    const model = res.headers.get("X-NeuroGate-Model") || (res.status === 403 ? "403 Interlock" : "routed");
-    const guard = res.headers.get("X-NeuroGate-Guardrail") || (res.status === 403 ? "BLOCK" : "ALLOW");
-    const cacheHit = res.headers.get("X-NeuroGate-Cache-Hit") === "true";
-    const ctrlMs = num(res.headers.get("X-NeuroGate-Control-Ms"), 4.2);
-
-    const destId = resolveDestIdForEvent(provider, tier, guard, cacheHit);
-    const normTier = guard === "BLOCK" ? "block" : cacheHit ? "cache" : tier;
-    pushLiveStream({
-      requestId: reqId,
-      agentIdx: agIdx,
-      agentName: preset.label,
-      destId,
-      modelLabel: cacheHit ? "Semantic Cache" : model,
-      tier: normTier,
-      ms: ctrlMs,
-      replaceSingle: true,
-    });
-
-    const tag = guard === "BLOCK" ? "BLOCKED 403" : cacheHit ? "CACHE HIT · $0" : `${tier} · ${guard}`;
-    if (lbl) lbl.textContent = `${preset.label} -> ${cacheHit ? "Semantic Cache" : model} (${ctrlMs.toFixed(1)} ms CPU · ${tag})`;
-    renderSignalFlowSvg();
-    loadMetrics();
-    loadAudit();
-  } catch (err) {
-    showToast(`Signal fire failed: ${err.message}`, "error");
-  }
-}
-
 /* ============================================================================
- * 3 Silky In-Place Telemetry Charts (Cost Burn, Token Economy, Station Latency)
- * Updates purely in-place on hover — ZERO DOM teardown!
+ * 3 Silky In-Place Production Telemetry Charts (100% Live Data — Zero Mock Bars!)
  * ========================================================================== */
 
 function buildSpendSeriesFromAudit() {
   const recs = [...state.auditRecords].reverse();
-  if (!recs.length) {
-    return {
-      isLive: false,
-      items: [
-        { label: "QL-SQL", baseline: 0.012, actual: 0.0038, reqs: 1 },
-        { label: "Legal", baseline: 0.018, actual: 0.0061, reqs: 1 },
-        { label: "Cache", baseline: 0.009, actual: 0.0000, reqs: 1 },
-        { label: "PII", baseline: 0.015, actual: 0.0049, reqs: 1 },
-        { label: "Attack", baseline: 0.011, actual: 0.0000, reqs: 1 },
-      ],
-    };
-  }
-  // Group into up to 7 recent buckets so chart stays crisp whether 3 or 300 requests exist
+  if (!recs.length) return { isLive: false, items: [] };
   const bucketCount = Math.min(7, recs.length);
   const perBucket = Math.ceil(recs.length / bucketCount);
   const items = [];
@@ -986,56 +944,38 @@ function buildSpendSeriesFromAudit() {
 function buildTokenSegments() {
   const k = state.metrics?.kpis;
   const rawTotal = num(k?.total_tokens_raw, 0);
-  if (rawTotal > 0 && state.auditRecords.length > 0) {
-    const cacheTok = state.auditRecords.filter((r) => r.cache_hit).reduce((a, r) => a + num(r.tokens_in_raw), 0);
-    const trimTok = Math.max(0, num(k.total_tokens_saved, 0));
-    const optTok = Math.max(0, num(k.total_tokens_opt, 0));
-    const prefixRate = clamp(num(k.prefix_hit_rate, 0), 0, 1);
-    const prefixTok = Math.round(optTok * prefixRate * 0.45);
-    const billedTok = Math.max(0, optTok - prefixTok);
-    const denom = Math.max(1, cacheTok + trimTok + prefixTok + billedTok);
-    const pct = (v) => Math.max(v > 0 ? 4 : 0, Math.round((v / denom) * 100));
-    return {
-      isLive: true,
-      optPct: Math.round(((denom - billedTok) / denom) * 100),
-      segments: [
-        { key: "cache", label: "Semantic Cache ($0)", pct: pct(cacheTok), toks: fmtInt(cacheTok), desc: "Answered directly from L1/L2 SemanticCache (<1ms, $0 upstream)." },
-        { key: "crusher", label: "SmartCrusher & Tool Trim", pct: pct(trimTok), toks: fmtInt(trimTok), desc: "Deterministic JSON table crushing, null stripping & BM25 tool pruning." },
-        { key: "prefix", label: "KV Prefix Cache Aligned", pct: pct(prefixTok), toks: fmtInt(prefixTok), desc: "CacheAligner keeps static prompt prefix byte-identical for 50–90% KV discount." },
-        { key: "billed", label: "Net Billed Tokens", pct: Math.max(4, pct(billedTok)), toks: fmtInt(billedTok), desc: "Remaining optimized tokens sent to upstream LLM providers." },
-      ],
-    };
+  if (rawTotal <= 0 || !state.auditRecords.length) {
+    return { isLive: false, optPct: 0, segments: [] };
   }
+  const cacheTok = state.auditRecords.filter((r) => r.cache_hit).reduce((a, r) => a + num(r.tokens_in_raw), 0);
+  const trimTok = Math.max(0, num(k.total_tokens_saved, 0));
+  const optTok = Math.max(0, num(k.total_tokens_opt, 0));
+  const prefixRate = clamp(num(k.prefix_hit_rate, 0), 0, 1);
+  const prefixTok = Math.round(optTok * prefixRate * 0.45);
+  const billedTok = Math.max(0, optTok - prefixTok);
+  const denom = Math.max(1, cacheTok + trimTok + prefixTok + billedTok);
+  const pct = (v) => Math.max(v > 0 ? 4 : 0, Math.round((v / denom) * 100));
   return {
-    isLive: false,
-    optPct: 79,
+    isLive: true,
+    optPct: Math.round(((denom - billedTok) / denom) * 100),
     segments: [
-      { key: "cache", label: "Semantic Cache ($0)", pct: 22, toks: "Ref", desc: "Instant <1ms cache hits costing $0 (live updates automatically on traffic)." },
-      { key: "crusher", label: "SmartCrusher & Tool Trim", pct: 39, toks: "119,831", desc: "Verified Spike A held-out token savings across QueryLens & SecureDoc-AI." },
-      { key: "prefix", label: "KV Prefix Cache Aligned", pct: 18, toks: "97.8% hit", desc: "CacheAligner preserves static system prefix for provider KV cache hits." },
-      { key: "billed", label: "Net Billed Tokens", pct: 21, toks: "Ref", desc: "Net tokens remaining after Control Plane compression." },
+      { key: "cache", label: "Semantic Cache ($0)", pct: pct(cacheTok), toks: fmtInt(cacheTok), desc: "Answered directly from L1/L2 SemanticCache (<1ms, $0 upstream)." },
+      { key: "crusher", label: "SmartCrusher & Tool Trim", pct: pct(trimTok), toks: fmtInt(trimTok), desc: "Deterministic JSON table crushing, null stripping & BM25 tool pruning." },
+      { key: "prefix", label: "KV Prefix Cache Aligned", pct: pct(prefixTok), toks: fmtInt(prefixTok), desc: "CacheAligner keeps static prompt prefix byte-identical for 50–90% KV discount." },
+      { key: "billed", label: "Net Billed Tokens", pct: Math.max(4, pct(billedTok)), toks: fmtInt(billedTok), desc: "Remaining optimized tokens sent to upstream LLM providers." },
     ],
   };
 }
 
 function buildLatencySamples() {
   const recs = [...state.auditRecords].slice(0, 7).reverse();
+  if (!recs.length) return { isLive: false, items: [] };
   const st = state.stationMs;
   const stSum = Math.max(0.1, st[0] + st[1] + st[2] + st[3]);
-  const r1 = st[0] / stSum, r2 = st[1] / stSum, r3 = st[2] / stSum, r4 = st[3] / stSum;
-
-  if (!recs.length) {
-    return {
-      isLive: false,
-      items: [
-        { id: "QL-1", s1: 2.1, s2: 0.4, s3: 1.5, s4: 2.0 },
-        { id: "SD-2", s1: 2.9, s2: 0.5, s3: 2.2, s4: 2.4 },
-        { id: "CX-3", s1: 1.6, s2: 0.5, s3: 0.0, s4: 0.0 },
-        { id: "CC-4", s1: 2.5, s2: 0.4, s3: 1.9, s4: 2.2 },
-        { id: "ATK-5", s1: 4.1, s2: 0.0, s3: 0.0, s4: 0.0 },
-      ],
-    };
-  }
+  const r1 = st[0] > 0 ? st[0] / stSum : 0.34;
+  const r2 = st[1] > 0 ? st[1] / stSum : 0.08;
+  const r3 = st[2] > 0 ? st[2] / stSum : 0.28;
+  const r4 = st[3] > 0 ? st[3] / stSum : 0.30;
   return {
     isLive: true,
     items: recs.map((r, idx) => {
@@ -1043,13 +983,7 @@ function buildLatencySamples() {
       const id = `#${state.auditRecords.length - recs.length + idx + 1}`;
       if (r.guardrail_action === "BLOCK") return { id, s1: +tot.toFixed(1), s2: 0, s3: 0, s4: 0 };
       if (r.cache_hit) return { id, s1: +(tot * 0.65).toFixed(1), s2: +(tot * 0.35).toFixed(1), s3: 0, s4: 0 };
-      return {
-        id,
-        s1: +(tot * r1).toFixed(1),
-        s2: +(tot * r2).toFixed(1),
-        s3: +(tot * r3).toFixed(1),
-        s4: +(tot * r4).toFixed(1),
-      };
+      return { id, s1: +(tot * r1).toFixed(1), s2: +(tot * r2).toFixed(1), s3: +(tot * r3).toFixed(1), s4: +(tot * r4).toFixed(1) };
     }),
   };
 }
@@ -1061,24 +995,30 @@ function renderTelemetryCharts() {
   const spendData = buildSpendSeriesFromAudit();
   const spendHost = byId("spendBarsHost");
   if (spendHost) {
-    const maxBase = Math.max(...spendData.items.map((d) => d.baseline), 0.0001);
-    const cols = spendData.items.map((d, i) => {
-      const baseBar = el("div", { className: "bar-base" });
-      baseBar.style.height = `${Math.max(8, Math.round((d.baseline / maxBase) * 100))}%`;
-      const actBar = el("div", { className: "bar-actual" });
-      actBar.style.height = `${d.actual <= 0 ? 3 : Math.max(6, Math.round((d.actual / maxBase) * 100))}%`;
-      const col = el(
-        "div",
-        { className: "bar-col", dataset: { idx: i } },
-        el("div", { className: "bar-pair" }, baseBar, actBar),
-        el("span", { className: "bar-lbl mono", text: d.label })
-      );
-      col.addEventListener("pointerenter", () => updateSpendReadout(spendData.items, i));
-      return col;
-    });
-    spendHost.replaceChildren(...cols);
-    const activeIdx = clamp(state.charts.spendIdx, 0, spendData.items.length - 1);
-    updateSpendReadout(spendData.items, activeIdx);
+    if (!spendData.items.length) {
+      spendHost.replaceChildren(el("div", { className: "chart-empty", text: "Waiting for live requests..." }));
+      byId("spendPctBadge").textContent = "—";
+      byId("spendLeft").textContent = "No requests yet";
+      byId("spendRight").textContent = "—";
+    } else {
+      const maxBase = Math.max(...spendData.items.map((d) => d.baseline), 0.0001);
+      const cols = spendData.items.map((d, i) => {
+        const baseBar = el("div", { className: "bar-base" });
+        baseBar.style.height = `${Math.max(8, Math.round((d.baseline / maxBase) * 100))}%`;
+        const actBar = el("div", { className: "bar-actual" });
+        actBar.style.height = `${d.actual <= 0 ? 3 : Math.max(6, Math.round((d.actual / maxBase) * 100))}%`;
+        const col = el(
+          "div",
+          { className: "bar-col", dataset: { idx: i } },
+          el("div", { className: "bar-pair" }, baseBar, actBar),
+          el("span", { className: "bar-lbl mono", text: d.label })
+        );
+        col.addEventListener("pointerenter", () => updateSpendReadout(spendData.items, i));
+        return col;
+      });
+      spendHost.replaceChildren(...cols);
+      updateSpendReadout(spendData.items, clamp(state.charts.spendIdx, 0, spendData.items.length - 1));
+    }
   }
 
   // 2. Token Economy Breakdown
@@ -1086,59 +1026,70 @@ function renderTelemetryCharts() {
   const track = byId("tokenBarTrack");
   const leg = byId("tokenLegendList");
   if (track && leg) {
-    byId("tokenOptBadge").textContent = `${tokData.optPct}% Optimized`;
-    const colorMap = { cache: c.mint, crusher: c.sky, prefix: c.amber, billed: c.borderStrong };
-
-    track.replaceChildren(
-      ...tokData.segments.map((s) => {
-        const slice = el("div", { className: "seg-slice", dataset: { seg: s.key } });
-        slice.style.width = `${Math.max(2, s.pct)}%`;
-        slice.style.background = colorMap[s.key];
-        slice.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
-        return slice;
-      })
-    );
-
-    leg.replaceChildren(
-      ...tokData.segments.map((s) => {
-        const sw = el("span", { className: "seg-swatch" });
-        sw.style.background = colorMap[s.key];
-        const row = el(
-          "div",
-          { className: "seg-row", dataset: { seg: s.key } },
-          el("span", { className: "seg-row-left" }, sw, s.label),
-          el("span", { className: "mono fw-600" }, `${s.pct}% `, el("span", { className: "muted-label", text: `(${s.toks})` }))
-        );
-        row.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
-        return row;
-      })
-    );
-    updateTokenReadout(tokData.segments, state.charts.tokenSeg);
+    if (!tokData.segments.length) {
+      track.replaceChildren();
+      leg.replaceChildren(el("div", { className: "chart-empty", text: "Send a request via Playground or SDK to view live token attribution." }));
+      byId("tokenOptBadge").textContent = "—";
+      byId("tokenSegDesc").textContent = "Live breakdown of Cache, SmartCrusher, KV Prefix & Billed tokens.";
+    } else {
+      byId("tokenOptBadge").textContent = `${tokData.optPct}% Optimized`;
+      const colorMap = { cache: c.mint, crusher: c.sky, prefix: c.amber, billed: c.borderStrong };
+      track.replaceChildren(
+        ...tokData.segments.map((s) => {
+          const slice = el("div", { className: "seg-slice", dataset: { seg: s.key } });
+          slice.style.width = `${Math.max(2, s.pct)}%`;
+          slice.style.background = colorMap[s.key];
+          slice.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
+          return slice;
+        })
+      );
+      leg.replaceChildren(
+        ...tokData.segments.map((s) => {
+          const sw = el("span", { className: "seg-swatch" });
+          sw.style.background = colorMap[s.key];
+          const row = el(
+            "div",
+            { className: "seg-row", dataset: { seg: s.key } },
+            el("span", { className: "seg-row-left" }, sw, s.label),
+            el("span", { className: "mono fw-600" }, `${s.pct}% `, el("span", { className: "muted-label", text: `(${s.toks})` }))
+          );
+          row.addEventListener("pointerenter", () => updateTokenReadout(tokData.segments, s.key));
+          return row;
+        })
+      );
+      updateTokenReadout(tokData.segments, state.charts.tokenSeg);
+    }
   }
 
   // 3. Station Latency vs 30ms SLA
   const latData = buildLatencySamples();
   const latHost = byId("latBarsHost");
   if (latHost) {
-    const maxMs = Math.max(SLA_MS, ...latData.items.map((d) => d.s1 + d.s2 + d.s3 + d.s4));
-    const cols = latData.items.map((d, i) => {
-      const px = (v) => `${v > 0 ? Math.max(3, Math.round((v / maxMs) * 76)) : 0}px`;
-      const s1 = el("div", { className: "lat-s1" }); s1.style.height = px(d.s1);
-      const s2 = el("div", { className: "lat-s2" }); s2.style.height = px(d.s2);
-      const s3 = el("div", { className: "lat-s3" }); s3.style.height = px(d.s3);
-      const s4 = el("div", { className: "lat-s4" }); s4.style.height = px(d.s4);
-      const col = el(
-        "div",
-        { className: "bar-col", dataset: { idx: i } },
-        el("div", { className: "lat-stack" }, s1, s2, s3, s4),
-        el("span", { className: "bar-lbl mono", text: d.id })
-      );
-      col.addEventListener("pointerenter", () => updateLatReadout(latData.items, i));
-      return col;
-    });
-    latHost.replaceChildren(...cols);
-    const activeIdx = clamp(state.charts.latIdx, 0, latData.items.length - 1);
-    updateLatReadout(latData.items, activeIdx);
+    if (!latData.items.length) {
+      latHost.replaceChildren(el("div", { className: "chart-empty", text: "Waiting for live requests..." }));
+      byId("latTotBadge").textContent = "—";
+      byId("latLeft").textContent = "S1–S4 Breakdown";
+      byId("latRight").textContent = "—";
+    } else {
+      const maxMs = Math.max(SLA_MS, ...latData.items.map((d) => d.s1 + d.s2 + d.s3 + d.s4));
+      const cols = latData.items.map((d, i) => {
+        const px = (v) => `${v > 0 ? Math.max(3, Math.round((v / maxMs) * 76)) : 0}px`;
+        const s1 = el("div", { className: "lat-s1" }); s1.style.height = px(d.s1);
+        const s2 = el("div", { className: "lat-s2" }); s2.style.height = px(d.s2);
+        const s3 = el("div", { className: "lat-s3" }); s3.style.height = px(d.s3);
+        const s4 = el("div", { className: "lat-s4" }); s4.style.height = px(d.s4);
+        const col = el(
+          "div",
+          { className: "bar-col", dataset: { idx: i } },
+          el("div", { className: "lat-stack" }, s1, s2, s3, s4),
+          el("span", { className: "bar-lbl mono", text: d.id })
+        );
+        col.addEventListener("pointerenter", () => updateLatReadout(latData.items, i));
+        return col;
+      });
+      latHost.replaceChildren(...cols);
+      updateLatReadout(latData.items, clamp(state.charts.latIdx, 0, latData.items.length - 1));
+    }
   }
 }
 
@@ -1259,10 +1210,15 @@ function renderBandit(providers) {
     ...list.map((p) => {
       const cs = String(p.circuit_state || "CLOSED").toUpperCase();
       const brand = brandForName(p.provider);
+      const isCustom = state.customModelIds.has(p.provider);
+      const delBtn = isCustom
+        ? el("button", { type: "button", className: "btn-del-arm mono", title: `Remove ${p.provider}`, text: "×" })
+        : null;
+      delBtn?.addEventListener("click", () => deleteCustomModel(p.provider));
       return el(
         "tr",
         {},
-        el("th", { scope: "row", className: "mono" }, el("span", { className: "provider-cell" }, createIconSvg(brand, 14), p.provider || "—")),
+        el("th", { scope: "row", className: "mono" }, el("span", { className: "provider-cell" }, createIconSvg(brand, 14), p.provider || "—", delBtn)),
         el("td", { className: "mono muted-label", text: p.tier || "—" }),
         el("td", {}, el("span", { className: "state-badge mono", dataset: { tone: toneForStatus(cs) }, text: cs })),
         el("td", { className: "text-right mono", text: `${(num(p.success_rate) * 100).toFixed(1)}%` }),
@@ -1270,6 +1226,22 @@ function renderBandit(providers) {
       );
     })
   );
+}
+
+async function deleteCustomModel(providerId) {
+  try {
+    const res = await fetchJson(`/api/models/${encodeURIComponent(providerId)}`, { method: "DELETE" });
+    state.customModelIds = new Set((res.custom_models || []).map((m) => m.provider_id));
+    if (res.bandit_providers) {
+      state.metrics = { ...(state.metrics || {}), bandit_providers: res.bandit_providers };
+      renderBandit(res.bandit_providers);
+      renderSignalFlowSvg();
+    }
+    loadModelsList();
+    showToast(`Removed model arm: ${providerId}`);
+  } catch (err) {
+    showToast(`Remove failed: ${err.message}`, "error");
+  }
 }
 
 function renderConfig(cfg) {
@@ -1342,6 +1314,9 @@ function renderMetrics(data) {
     sla.textContent = p95 <= SLA_MS ? "<30ms SLA" : "OVER SLA";
   }
 
+  if (Array.isArray(data.custom_models)) {
+    state.customModelIds = new Set(data.custom_models.map((m) => m.provider_id));
+  }
   if (Array.isArray(data.stations) && data.stations.length >= 4) {
     const avgMs = data.stations.slice(0, 4).map((s) => num(s.avg_latency_ms));
     if (avgMs.some((v) => v > 0)) state.stationMs = avgMs;
@@ -1461,8 +1436,42 @@ function initControls() {
     });
   });
 
-  document.querySelectorAll(".agent-btn[data-fire]").forEach((btn) => {
-    btn.addEventListener("click", () => fireLiveAgentPreset(btn.dataset.fire));
+  const addForm = byId("addModelForm");
+  byId("btnToggleAddModel")?.addEventListener("click", () => {
+    addForm?.classList.toggle("hidden");
+    if (addForm && !addForm.classList.contains("hidden")) byId("amModelName")?.focus();
+  });
+  byId("btnCancelAddModel")?.addEventListener("click", () => addForm?.classList.add("hidden"));
+  addForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const model_name = (byId("amModelName")?.value || "").trim();
+    const tier = byId("amTier")?.value || "cheap_cloud";
+    const base_url = (byId("amBaseUrl")?.value || "").trim();
+    const api_key = (byId("amApiKey")?.value || "").trim();
+    if (!model_name) return;
+    const subBtn = byId("btnSubmitAddModel");
+    if (subBtn) subBtn.disabled = true;
+    try {
+      const res = await fetchJson("/api/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_name, tier, base_url, api_key }),
+      });
+      state.customModelIds = new Set((res.custom_models || []).map((m) => m.provider_id));
+      if (res.bandit_providers) {
+        state.metrics = { ...(state.metrics || {}), bandit_providers: res.bandit_providers };
+        renderBandit(res.bandit_providers);
+        renderSignalFlowSvg();
+      }
+      loadModelsList();
+      addForm.reset();
+      addForm.classList.add("hidden");
+      showToast(`Registered ${model_name} (${tier})`);
+    } catch (err) {
+      showToast(`Add model failed: ${err.message}`, "error");
+    } finally {
+      if (subBtn) subBtn.disabled = false;
+    }
   });
 }
 
@@ -1593,7 +1602,10 @@ async function runSend() {
   try {
     const res = await fetch("/v1/chat/completions", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-NeuroGate-Client": "Playground",
+      },
       body: JSON.stringify({ model: modelVal, messages, stream }),
     });
 
@@ -2217,28 +2229,14 @@ function connectWs() {
 
           const destId = resolveDestIdForEvent(r.provider, r.tier, r.guardrail_action, r.cache_hit);
           const normTier = r.guardrail_action === "BLOCK" ? "block" : r.cache_hit ? "cache" : r.tier;
-          const pending = state.pendingPreset && Date.now() - state.pendingPreset.ts < 4000 ? state.pendingPreset : null;
-          const cname = String(r.client_name || "").toLowerCase();
-          const detectedIdx = r.guardrail_action === "BLOCK"
-            ? 4
-            : cname.includes("claude") || r.endpoint === "/v1/messages"
-              ? 3
-              : cname.includes("codex") || r.cache_hit
-                ? 2
-                : cname.includes("securedoc")
-                  ? 1
-                  : 0;
-          const agIdx = pending ? pending.agentIdx : detectedIdx;
-          const agName = pending ? pending.label : (r.client_name || "API Client");
+          const agName = (r.client_name || "API Client").trim();
           pushLiveStream({
             requestId: r.request_id,
-            agentIdx: agIdx,
             agentName: agName,
             destId,
             modelLabel: r.cache_hit ? "Semantic Cache" : (r.model_routed || r.provider || "routed"),
             tier: normTier,
             ms: r.control_ms,
-            replaceSingle: Boolean(pending),
           });
           const lbl = byId("deckActiveLabel");
           const tag = r.guardrail_action === "BLOCK" ? "BLOCKED 403" : r.cache_hit ? "CACHE HIT · $0" : `${r.tier} · ${fmtInt(r.tokens_in_opt)} in / ${fmtInt(r.tokens_out)} out`;
