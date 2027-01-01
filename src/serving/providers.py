@@ -539,11 +539,66 @@ class MockProvider:
 
 
 # ---------------------------------------------------------------------------
+# Multi-Key Pool Rotation (9router-inspired 429 Quota Cooldown & Rotation)
+# ---------------------------------------------------------------------------
+
+class KeyPool:
+    """Thread-safe round-robin API key pool with per-key 429 cooldown tracking."""
+
+    def __init__(self, default_cooldown_sec: float = 60.0) -> None:
+        self.default_cooldown_sec = max(1.0, float(default_cooldown_sec))
+        self._cooldowns: dict[str, float] = {}
+        self._cursors: dict[str, int] = {}
+
+    @staticmethod
+    def split_keys(raw: str | None) -> list[str]:
+        if not raw:
+            return []
+        return [k.strip() for k in str(raw).split(",") if k.strip()]
+
+    def acquire(self, namespace: str, raw_keys: str | None, *, now: float | None = None) -> str | None:
+        keys = self.split_keys(raw_keys)
+        if not keys:
+            return None
+        ts = time.monotonic() if now is None else now
+        n = len(keys)
+        start = self._cursors.get(namespace, 0) % n
+        for offset in range(n):
+            idx = (start + offset) % n
+            key = keys[idx]
+            if self._cooldowns.get(f"{namespace}:{key}", 0.0) <= ts:
+                self._cursors[namespace] = (idx + 1) % n
+                return key
+        # All keys cooling -> pick the one whose cooldown expires soonest
+        best = min(keys, key=lambda k: self._cooldowns.get(f"{namespace}:{k}", 0.0))
+        return best
+
+    def mark_rate_limited(
+        self,
+        namespace: str,
+        api_key: str,
+        retry_after_sec: float | None = None,
+        *,
+        now: float | None = None,
+    ) -> None:
+        if not api_key:
+            return
+        ts = time.monotonic() if now is None else now
+        wait = self.default_cooldown_sec if retry_after_sec is None else max(1.0, float(retry_after_sec))
+        self._cooldowns[f"{namespace}:{api_key}"] = ts + wait
+
+    def count_available(self, namespace: str, raw_keys: str | None, *, now: float | None = None) -> int:
+        keys = self.split_keys(raw_keys)
+        ts = time.monotonic() if now is None else now
+        return sum(1 for k in keys if self._cooldowns.get(f"{namespace}:{k}", 0.0) <= ts)
+
+
+# ---------------------------------------------------------------------------
 # Upstream Dispatcher with Pooling, SSE Streaming & TTFT Hedging
 # ---------------------------------------------------------------------------
 
 class UpstreamDispatcher:
-    """Async multi-provider dispatcher with pooled HTTPX, SSE streaming, hedging & mock fallback."""
+    """Async multi-provider dispatcher with pooled HTTPX, KeyPool 429 rotation, fallback chain & mock fallback."""
 
     def __init__(
         self,
@@ -561,6 +616,7 @@ class UpstreamDispatcher:
         )
         upstream_read_timeout = float(self._get_attr("upstream_timeout_sec", 60.0))
         self._mock = MockProvider()
+        self._key_pool = KeyPool(default_cooldown_sec=60.0)
         self._custom_providers: dict[str, ProviderConfig] = {}
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(
@@ -670,18 +726,21 @@ class UpstreamDispatcher:
                 is_mock=False,
             )
 
-        openai_key = self._get_attr("openai_api_key", None)
+        openai_key_raw = self._get_attr("openai_api_key", None)
+        openai_key = self._key_pool.acquire("openai", openai_key_raw)
         openai_url = str(
             self._get_attr("openai_upstream_url", "https://api.openai.com/v1")
         ).rstrip("/")
-        gemini_key = self._get_attr("gemini_api_key", None)
+        gemini_key_raw = self._get_attr("gemini_api_key", None)
+        gemini_key = self._key_pool.acquire("gemini", gemini_key_raw)
         gemini_url = str(
             self._get_attr(
                 "gemini_upstream_url",
                 "https://generativelanguage.googleapis.com/v1beta/openai",
             )
         ).rstrip("/")
-        openrouter_key = self._get_attr("openrouter_api_key", None)
+        openrouter_key_raw = self._get_attr("openrouter_api_key", None)
+        openrouter_key = self._key_pool.acquire("openrouter", openrouter_key_raw)
         openrouter_url = str(
             self._get_attr("openrouter_upstream_url", "https://openrouter.ai/api/v1")
         ).rstrip("/")
@@ -787,6 +846,8 @@ class UpstreamDispatcher:
         request_payload: dict[str, Any],
         provider: str,
         model: str,
+        *,
+        _allow_fallback: bool = True,
     ) -> DispatchResult:
         """Execute a non-streaming OpenAI-compatible chat completion with JSON auto-repair."""
         t0 = time.perf_counter()
@@ -849,30 +910,79 @@ class UpstreamDispatcher:
             )
 
         body = self._prepare_openai_body(request_payload, cfg.default_model, stream=False)
-        headers = {"Content-Type": "application/json", **cfg.extra_headers}
-        if cfg.api_key:
-            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        key_ns = (
+            "gemini"
+            if "gemini" in cfg.name
+            else ("openrouter" if "openrouter" in cfg.name else ("openai" if "openai" in cfg.name else cfg.name))
+        )
+        raw_pool_str = (
+            self._get_attr(f"{key_ns}_api_key", None)
+            if key_ns in {"gemini", "openai", "openrouter"}
+            else cfg.api_key
+        )
+        max_attempts = max(1, min(4, len(self._key_pool.split_keys(raw_pool_str))))
+        active_key = cfg.api_key
+        last_exc: Exception | None = None
 
-        resp = await self._client.post(
-            f"{cfg.base_url}/chat/completions",
-            json=body,
-            headers=headers,
-        )
-        latency_ms = (time.perf_counter() - t0) * 1000.0
-        resp.raise_for_status()
-        data = resp.json()
-        repaired_payload, was_repaired = repair_chat_completion_payload(
-            data, response_format=response_format
-        )
-        return DispatchResult(
-            payload=repaired_payload,
-            provider=cfg.name,
-            model=cfg.default_model,
-            latency_ms=latency_ms,
-            status_code=resp.status_code,
-            used_mock=False,
-            json_repaired=was_repaired,
-        )
+        for attempt in range(max_attempts):
+            headers = {"Content-Type": "application/json", **cfg.extra_headers}
+            if active_key:
+                headers["Authorization"] = f"Bearer {active_key}"
+
+            resp = await self._client.post(
+                f"{cfg.base_url}/chat/completions",
+                json=body,
+                headers=headers,
+            )
+            if resp.status_code == 429 and active_key and attempt + 1 < max_attempts:
+                retry_hdr = resp.headers.get("Retry-After")
+                retry_sec = float(retry_hdr) if (retry_hdr and retry_hdr.isdigit()) else 60.0
+                self._key_pool.mark_rate_limited(key_ns, active_key, retry_after_sec=retry_sec)
+                active_key = self._key_pool.acquire(key_ns, raw_pool_str)
+                continue
+            try:
+                resp.raise_for_status()
+            except Exception as exc:
+                last_exc = exc
+                if resp.status_code == 429 and active_key:
+                    self._key_pool.mark_rate_limited(key_ns, active_key)
+                break
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            data = resp.json()
+            repaired_payload, was_repaired = repair_chat_completion_payload(
+                data, response_format=response_format
+            )
+            return DispatchResult(
+                payload=repaired_payload,
+                provider=cfg.name,
+                model=cfg.default_model,
+                latency_ms=latency_ms,
+                status_code=resp.status_code,
+                used_mock=False,
+                json_repaired=was_repaired,
+            )
+
+        # Fallback Chain (9router-style): try alternate configured providers before propagating error
+        if _allow_fallback:
+            fb_chain = list(self._get_attr("fallback_chain", []) or [])
+            for fb_provider in fb_chain:
+                if not fb_provider or fb_provider == cfg.name:
+                    continue
+                fb_cfg = self.resolve_provider(fb_provider, "")
+                if fb_cfg.is_mock:
+                    continue
+                try:
+                    return await self.chat_completion(
+                        request_payload=request_payload,
+                        provider=fb_cfg.name,
+                        model=fb_cfg.default_model,
+                        _allow_fallback=False,
+                    )
+                except Exception:
+                    continue
+
+        assert last_exc is not None
+        raise last_exc
 
     async def chat_completion_stream(
         self,

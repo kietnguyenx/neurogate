@@ -518,6 +518,12 @@ class CostAwareRouter:
             profile_note = "high_difficulty->frontier_cloud"
 
         req_model = (requested_model or "").strip()
+        alias_hit = ""
+        if req_model and self.settings.model_aliases:
+            mapped = self.settings.model_aliases.get(req_model.lower())
+            if mapped:
+                alias_hit = f"{req_model}->{mapped}"
+                req_model = mapped
         req_lower = req_model.lower()
         explicit_pin = bool(req_model) and req_lower not in {"neurogate-auto", "auto"}
 
@@ -584,9 +590,10 @@ class CostAwareRouter:
         )
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        alias_suffix = f", alias={alias_hit}" if alias_hit else ""
         reason = (
             f"{action} (p_hard={difficulty:.3f}, band=[{t_low_eff:.2f},{t_high_eff:.2f}], "
-            f"bias={bias:.2f}, {profile_note}, backend={self.backend_name}, arm={selected_provider})"
+            f"bias={bias:.2f}, {profile_note}, backend={self.backend_name}, arm={selected_provider}{alias_suffix})"
         )
 
         return RouteDecision(

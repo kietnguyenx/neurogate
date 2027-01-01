@@ -21,6 +21,7 @@ from src.gateway.anthropic_adapter import (
 )
 from src.serving.providers import (
     DispatchResult,
+    KeyPool,
     MockProvider,
     UpstreamDispatcher,
     repair_chat_completion_payload,
@@ -700,7 +701,52 @@ def test_mcp_server_tools_and_jsonrpc_protocol() -> None:
         "scan_prompt_security",
         "estimate_route_and_cost",
         "run_local_fast_task",
+        "audit_diff_bloat",
     }
+
+    # 5b. Ponytail YAGNI diff bloat auditor tool
+    bloated_diff = "\n".join(
+        [
+            "diff --git a/src/service.py b/src/service.py",
+            "+from abc import ABC, abstractmethod",
+            "+class BaseOrderFactory(ABC):",
+            "+    @abstractmethod",
+            "+    def create(self): ...",
+            "+class DefaultOrderStrategyFactory(BaseOrderFactory):",
+            "+    def create(self):",
+            "+        return OrderManagerWrapper()",
+            "+class OrderManagerWrapper:",
+            "+    def execute(self):",
+            "+        # TODO: future extensibility hook for plugins",
+            "+        return 1",
+        ]
+    )
+    bloat_call = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {"name": "audit_diff_bloat", "arguments": {"diff_text": bloated_diff}},
+        }
+    )
+    assert bloat_call is not None and bloat_call["result"]["isError"] is False
+    bloat_res = bloat_call["result"]["structuredContent"]
+    assert bloat_res["verdict"] == "TRIM_RECOMMENDED"
+    assert bloat_res["bloat_lines"] >= 2
+    assert len(bloat_res["findings"]) >= 2
+
+    clean_call = handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "audit_diff_bloat",
+                "arguments": {"diff_text": "-return a + b\n+return a + b + 1"},
+            },
+        }
+    )
+    assert clean_call is not None and clean_call["result"]["structuredContent"]["verdict"] == "CLEAN"
 
     call = handle_jsonrpc_message(
         {
@@ -719,3 +765,81 @@ def test_mcp_server_tools_and_jsonrpc_protocol() -> None:
     # 6. Built-in --self-test helper
     self_test_out = run_self_test()
     assert self_test_out["status"] == "passed"
+
+
+def test_key_pool_429_rotation_and_fallback_chain_without_recursion() -> None:
+    pool = KeyPool(default_cooldown_sec=30.0)
+    raw = "key-a, key-b, key-c"
+    assert pool.acquire("openai", raw, now=100.0) == "key-a"
+    assert pool.acquire("openai", raw, now=100.0) == "key-b"
+    pool.mark_rate_limited("openai", "key-c", retry_after_sec=45.0, now=100.0)
+    assert pool.count_available("openai", raw, now=101.0) == 2
+    # Skips cooling key-c
+    assert pool.acquire("openai", raw, now=101.0) == "key-a"
+
+    # Test 429 multi-key failover + fallback_chain via httpx.MockTransport
+    seen_auth: list[str] = []
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization", ""))
+        seen_urls.append(str(request.url))
+        # First OpenAI key gets 429; second succeeds
+        if "api.openai.com" in str(request.url):
+            if request.headers.get("Authorization") == "Bearer sk-key-1":
+                return httpx.Response(429, headers={"Retry-After": "15"}, json={"error": "rate_limited"})
+            if request.headers.get("Authorization") == "Bearer sk-key-2":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "cmpl-rot",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "rotated ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+                    },
+                )
+            return httpx.Response(503, json={"error": "openai_down"})
+        # Gemini fallback succeeds
+        return httpx.Response(
+            200,
+            json={
+                "id": "cmpl-fb",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "fallback ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+            },
+        )
+
+    async def _run() -> None:
+        cfg_rot = Settings(
+            openai_api_key="sk-key-1,sk-key-2",
+            gemini_api_key="AIza-fallback-key",
+            fallback_chain=["gemini_flash_lite", "openai_mini"],
+        )
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        disp = UpstreamDispatcher(settings=cfg_rot, http_client=client)
+        try:
+            res = await disp.chat_completion(
+                {"messages": [{"role": "user", "content": "Hi"}]},
+                provider="openai_mini",
+                model="gpt-4o-mini",
+            )
+            assert res.payload["choices"][0]["message"]["content"] == "rotated ok"
+            assert "Bearer sk-key-1" in seen_auth and "Bearer sk-key-2" in seen_auth
+
+            # Now force primary OpenAI 503 -> fallback_chain jumps to gemini_flash_lite cleanly
+            cfg_fb = Settings(
+                openai_api_key="sk-dead-key",
+                gemini_api_key="AIza-fallback-key",
+                fallback_chain=["openai_mini", "gemini_flash_lite"],
+            )
+            disp_fb = UpstreamDispatcher(settings=cfg_fb, http_client=client)
+            res_fb = await disp_fb.chat_completion(
+                {"messages": [{"role": "user", "content": "Hi"}]},
+                provider="openai_mini",
+                model="gpt-4o-mini",
+            )
+            assert res_fb.payload["choices"][0]["message"]["content"] == "fallback ok"
+            assert "gemini" in res_fb.provider
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())

@@ -265,6 +265,51 @@ def run_local_fast_task(
     }
 
 
+def audit_diff_bloat(diff_text: str) -> dict[str, Any]:
+    """Ponytail-inspired code/diff bloat auditor flagging over-engineering & debug noise."""
+    t0 = time.perf_counter()
+    import re
+
+    added_lines = [
+        ln[1:] if ln.startswith("+") and not ln.startswith("+++") else ln
+        for ln in (diff_text or "").splitlines()
+        if not ln.startswith(("---", "+++", "@@")) and not ln.startswith("-")
+    ]
+    findings: list[dict[str, Any]] = []
+    bloat_lines = 0
+
+    for idx, line in enumerate(added_lines, start=1):
+        s = line.strip()
+        if not s:
+            continue
+        if re.search(r"\b(?:console\.log|print\s*\(|debugger\b|pdb\.set_trace)", s):
+            findings.append({"line": idx, "kind": "debug_noise", "snippet": s[:90]})
+            bloat_lines += 1
+        elif re.match(r"^(?:pass|\.\.\.|(?://|#)\s*TODO\b.*)$", s, re.IGNORECASE):
+            findings.append({"line": idx, "kind": "empty_placeholder", "snippet": s[:90]})
+            bloat_lines += 1
+        elif re.search(
+            r"(?:\bclass\s+\w*(?:Abstract|Base|Factory|Manager|Wrapper|Helper|Utils|Strategy)\w*\b|"
+            r"\b\w*(?:Abstract|Base|Factory|Manager|Wrapper|Helper|Utils)\w*\s*\()",
+            s,
+        ):
+            findings.append({"line": idx, "kind": "possible_over_abstraction", "snippet": s[:90]})
+            bloat_lines += 1
+
+    joined = "\n".join(added_lines)
+    est_tokens = max(0, len(joined) // 4)
+    est_bloat_tokens = bloat_lines * 12
+    return {
+        "added_lines": len(added_lines),
+        "bloat_lines": bloat_lines,
+        "estimated_tokens": est_tokens,
+        "estimated_bloat_tokens": min(est_tokens, est_bloat_tokens),
+        "findings": findings[:25],
+        "verdict": "CLEAN" if not findings else "TRIM_RECOMMENDED",
+        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tool Registry + Official FastMCP & JSON-RPC 2.0 Stdio Fallback
 # ---------------------------------------------------------------------------
@@ -339,6 +384,20 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "required": ["prompt"],
         },
     },
+    {
+        "name": "audit_diff_bloat",
+        "description": (
+            "Ponytail-inspired minimalist code/diff auditor that flags debug noise, empty placeholders, "
+            "and over-engineered wrapper abstractions before merging."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "diff_text": {"type": "string", "description": "Unified git diff or added code snippet to audit."},
+            },
+            "required": ["diff_text"],
+        },
+    },
 ]
 
 TOOL_HANDLERS = {
@@ -346,6 +405,7 @@ TOOL_HANDLERS = {
     "scan_prompt_security": scan_prompt_security,
     "estimate_route_and_cost": estimate_route_and_cost,
     "run_local_fast_task": run_local_fast_task,
+    "audit_diff_bloat": audit_diff_bloat,
 }
 
 
@@ -358,6 +418,7 @@ def create_fastmcp_server() -> Any:
     mcp.tool()(scan_prompt_security)
     mcp.tool()(estimate_route_and_cost)
     mcp.tool()(run_local_fast_task)
+    mcp.tool()(audit_diff_bloat)
     return mcp
 
 
@@ -496,12 +557,15 @@ def run_self_test() -> dict[str, Any]:
     assert isinstance(t4["parsed_json"], dict)
     assert t4["cost_usd"] == 0.0
 
+    t5 = audit_diff_bloat("+console.log('debug')\n+class AbstractUserWrapperFactory(object):\n+    pass")
+    assert t5["verdict"] == "TRIM_RECOMMENDED" and t5["bloat_lines"] >= 2
+
     # Verify JSON-RPC 2.0 protocol lifecycle
     init_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "neurogate-mcp"
 
     list_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-    assert list_resp is not None and len(list_resp["result"]["tools"]) == 4
+    assert list_resp is not None and len(list_resp["result"]["tools"]) == 5
 
     call_resp = handle_jsonrpc_message(
         {

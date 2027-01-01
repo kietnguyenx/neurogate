@@ -32,10 +32,10 @@ flowchart TB
     end
 
     subgraph ControlPlane["Layer 1 — CPU / ONNX INT8 Control Plane (0 MB VRAM | Verified p95 = 9.174 ms < 30 ms SLA)"]
-        S1["Station 1: Dual-Surface Guardrail + OOD + PII Vault<br/>Direct + Indirect RAG/Tool Injection (ONNX INT8), IsolationForest OOD,<br/>Split-Conformal 3-Way Triage & Reversible PII Redaction"]
+        S1["Station 1: Dual-Surface Guardrail + OOD + PII + Output Guard<br/>Direct + Indirect RAG/Tool Injection (ONNX INT8), IsolationForest OOD,<br/>Reversible PII Vault & Bidirectional Output Secret/Destructive Guard"]
         S2["Station 2: CacheAligner + Semantic Cache + Token Waste Auditor<br/>Static Prefix Alignment (KV Cache), L1 Exact + L2 Cosine Cache (<1 ms)"]
-        S3["Station 3: Context & Output Optimizer<br/>SmartCrusher Tabular JSON, BM25 Tool Pruning, Ponytail Output Policy,<br/>ProtectedTokenGuard + Optional ML Compressor (>500 toks)"]
-        S4["Station 4: Cost-Aware ML Router + Conformal + Bandit<br/>ONNX INT8 Difficulty Scorer, Split-Conformal 3-Way Triage,<br/>Thompson Sampling Bandit + Circuit Breaker (429/5xx evasion)"]
+        S3["Station 3: Context & Output Optimizer<br/>SmartCrusher JSON, CLI/Log Crusher (RTK-style), BM25 Tool Pruning,<br/>Ponytail 7-Rung Coding Ladder & Optional ML Compressor (>500 toks)"]
+        S4["Station 4: Cost-Aware ML Router + Conformal + Bandit + Quotas<br/>ONNX INT8 Router, Model Aliases, Per-Client RPM/TPM & Hard Budget Cutoff,<br/>Thompson Sampling Bandit + Multi-Key Pool 429 Rotation & Fallback Chain"]
     end
 
     subgraph Serving["Layer 2 — Serving, Resilience & Shadow Evaluation"]
@@ -229,7 +229,7 @@ $env:ANTHROPIC_BASE_URL="http://localhost:8000"; $env:ANTHROPIC_API_KEY="neuroga
 
 ### 5. Antigravity & Claude Desktop (`mcp_config.json`)
 
-Register NeuroGate's standalone MCP Server (`python -m src.mcp_server`) to expose 4 tools (`compress_context`, `scan_prompt_security`, `estimate_route_and_cost`, `run_local_fast_task`):
+Register NeuroGate's standalone MCP Server (`python -m src.mcp_server`) to expose 5 tools (`compress_context`, `scan_prompt_security`, `estimate_route_and_cost`, `run_local_fast_task`, `audit_diff_bloat`):
 
 ```json
 {
@@ -258,7 +258,8 @@ Register NeuroGate's standalone MCP Server (`python -m src.mcp_server`) to expos
 | `POST /v1/messages` | Anthropic Messages-compatible endpoint (sync + SSE streaming with stateful split-chunk PII rehydration) |
 | `GET /v1/models` | Lists available gateway aliases (`neurogate-auto`, `local-specserve`, cheap/frontier/mock tiers) |
 | `GET /health` | Service readiness, deployment profile, and per-station health status |
-| `GET /api/metrics` | Live KPIs (incl. `tokens_in`, `tokens_out`), today's budget status, active config, configured/custom providers, storage stats, 6-station latencies & Bandit state |
+| `GET /metrics` | Prometheus text exposition (`text/plain; version=0.0.4`) exporting request/token/cost counters, Control Plane p95, live SSE `TTFT`, and per-provider EWMA & circuit-breaker gauges |
+| `GET /api/metrics` | Live KPIs (incl. `tokens_in`, `tokens_out`, `avg_ttft_ms`, `p95_ttft_ms`), today's budget status, active limits, configured/custom providers, storage stats, 6-station latencies & Bandit state |
 | `POST /api/models` | Live runtime registration of any OpenAI-compatible model (Ollama, DeepSeek, Groq, vLLM...) into Router, Signal Deck & Playground (API keys stay RAM-only) |
 | `DELETE /api/models/{provider_id}` | Unregister a custom runtime model arm from Router, Bandit & persistent store |
 | `GET /api/usage/daily?days=30` | Permanent daily rollup summaries (`daily_usage_summary`) + SQLite WAL storage/retention stats |
@@ -268,7 +269,16 @@ Register NeuroGate's standalone MCP Server (`python -m src.mcp_server`) to expos
 | `GET /api/benchmarks` | Serves verified JSON reports from `artifacts/reports/` |
 | `WS /ws/telemetry` | Real-time WebSocket stream broadcasting initial snapshot + live `audit_event` frames |
 
-Every `/v1/chat/completions` response attaches 9 observability headers: `X-NeuroGate-Request-Id`, `X-NeuroGate-Route`, `X-NeuroGate-Provider`, `X-NeuroGate-Model`, `X-NeuroGate-Tokens-Saved`, `X-NeuroGate-Control-Ms`, `X-NeuroGate-Cache-Hit`, `X-NeuroGate-Prefix-Aligned`, and `X-NeuroGate-Guardrail`. Guardrail blocks return structured HTTP `403` (`type: "neurogate_guardrail_blocked"`).
+Every `/v1/chat/completions` response attaches observability headers: `X-NeuroGate-Request-Id`, `X-NeuroGate-Route`, `X-NeuroGate-Provider`, `X-NeuroGate-Model`, `X-NeuroGate-Tokens-Saved`, `X-NeuroGate-Control-Ms`, `X-NeuroGate-Cache-Hit`, `X-NeuroGate-Prefix-Aligned`, `X-NeuroGate-Guardrail`, `X-NeuroGate-Output-Guardrail` (`PASS` / `REDACTED` / `WARN_DESTRUCTIVE`), and optional `X-NeuroGate-RateLimit-Remaining-RPM/TPM`. Guardrail blocks return structured HTTP `403`, and daily budget / per-client RPM-TPM cutoffs return HTTP `429` with `Retry-After`.
+
+### Production Resilience & Token-Economy Upgrades (v2.0)
+
+- **Ponytail 7-Rung YAGNI Coding Ladder + `audit_diff_bloat` MCP Tool:** Automatically detects coding tasks in Station 3 to curb speculative abstractions and boilerplate (preserving validation, error handling, and security), plus a 5th MCP tool that audits unified git diffs for YAGNI bloat before commit.
+- **RTK-Style CLI / Log Crusher:** Deterministically strips ANSI escape sequences and collapses repetitive `PASSED` test lines / progress noise while preserving 100% of `FAILED`, `Traceback`, `AssertionError`, and file:line diagnostics.
+- **Multi-Key Pool Rotation, Model Aliases & Fallback Chain:** Comma-separated keys in `OPENAI_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` rotate round-robin with automatic `429` `Retry-After` cooldown; `NEUROGATE_MODEL_ALIASES` maps short names (`fast=gemini-2.5-flash-lite`); `NEUROGATE_FALLBACK_CHAIN` hops to backup providers on upstream outages.
+- **Hard Daily Budget Cutoff & Per-Client RPM/TPM Limiter:** `NEUROGATE_HARD_BUDGET_ENFORCE=true` enforces a hard HTTP `429` stop at `NEUROGATE_DAILY_BUDGET_USD`, while `NEUROGATE_CLIENT_RPM_LIMIT` / `NEUROGATE_CLIENT_TPM_LIMIT` isolate runaway coding-agent loops per client.
+- **Bidirectional Output Guardrail:** Sub-millisecond response sanitizer redacting unsolicited leaked secrets (`sk-...`, `AIza...`, `AKIA...`, `ghp_...`, PEM private keys) and flagging destructive SQL/shell commands (`DROP TABLE`, `rm -rf /`) while preserving legitimately rehydrated user PII.
+- **Real SSE `TTFT` Telemetry + Prometheus `GET /metrics`:** Records exact Time-To-First-Token (`ttft_ms`) on streaming responses, stores it in SQLite WAL (with automatic forward schema migration), surfaces it in the Request Ledger/CSV export, and exports Prometheus scrape metrics at `GET /metrics`.
 
 NeuroGate persists request telemetry, daily cost rollups, runtime knobs, and non-secret custom model metadata via a pluggable `StateStore` interface (`src/control_plane/storage.py`), defaulting to a **bounded local SQLite WAL database (`data/neurogate.db`)** with **30-day / 50,000-row auto-retention + permanent `daily_usage_summary` rollup** (`NEUROGATE_DB_PATH=:memory:` disables disk persistence).
 
@@ -346,18 +356,19 @@ NeuroGate/
 │   └── spike_b_speculative.py                    # Spike B llama.cpp speculative decoding benchmark
 ├── src/
 │   ├── config.py                                 # Pydantic v2 Settings, tier pricing & cost estimator
-│   ├── mcp_server.py                             # Standalone FastMCP / JSON-RPC 2.0 stdio MCP server (4 tools)
+│   ├── mcp_server.py                             # Standalone FastMCP / JSON-RPC 2.0 stdio MCP server (5 tools)
 │   ├── calibration/
 │   │   └── conformal_triage.py                   # Split-Conformal 3-Way Triage (finite-sample risk control)
 │   ├── control_plane/
 │   │   ├── schemas.py                            # Canonical OpenAI & Control Plane Pydantic v2 schemas
-│   │   ├── guardrail.py                          # Station 1: Dual-Surface Guardrail, OOD Detector & PII Vault
+│   │   ├── guardrail.py                          # Station 1: Dual-Surface Guardrail, OOD, PII Vault & OutputGuardrail
 │   │   ├── cache_aligner.py                      # Station 2a: Deterministic KV Prefix Cache Aligner
 │   │   ├── semantic_cache.py                     # Station 2b: L1 Exact + L2 Cosine Semantic Cache (PII-isolated)
 │   │   ├── token_auditor.py                      # Station 2c: Token counter, waste auditor & savings calculator
-│   │   ├── context_optimizer.py                  # Station 3: SmartCrusher, BM25 Tool Pruner, Ponytail & ML Compressor
-│   │   ├── router.py                             # Station 4a: Cost-Aware ML Router + Conformal 3-Way Triage
+│   │   ├── context_optimizer.py                  # Station 3: SmartCrusher, CLILogCrusher, Tool Pruner, Ponytail 7-Rung
+│   │   ├── router.py                             # Station 4a: Cost-Aware ML Router, Model Aliases & Conformal Triage
 │   │   ├── bandit.py                             # Station 4b: Thompson Sampling Bandit + Circuit Breaker
+│   │   ├── rate_limiter.py                       # Sliding-window per-client RPM/TPM limiter & budget guard
 │   │   ├── storage.py                            # Pluggable StateStore & bounded SQLite WAL + daily rollup
 │   │   └── pipeline.py                           # Unified Control Plane pipeline & persistent TelemetryStore
 │   ├── gateway/

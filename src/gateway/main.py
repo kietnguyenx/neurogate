@@ -20,12 +20,14 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from src import __version__
 from src.config import Settings, get_settings
+from src.control_plane.guardrail import OutputGuardrail
 from src.control_plane.pipeline import ControlPlanePipeline
+from src.control_plane.rate_limiter import ClientRateLimiter
 from src.control_plane.schemas import (
     ChatCompletionRequest,
     CustomModelCreate,
@@ -56,6 +58,8 @@ class GatewayRuntime:
     settings: Settings
     state_store: StateStore
     pipeline: ControlPlanePipeline
+    rate_limiter: ClientRateLimiter
+    output_guardrail: OutputGuardrail
     specserve: SpecServeClient
     dispatcher: UpstreamDispatcher
     shadow_eval: AsyncShadowEvaluator
@@ -115,10 +119,17 @@ def _build_runtime(settings: Settings | None = None) -> GatewayRuntime:
         shadow_provider="mock_frontier",
         shadow_model=cfg.shadow_candidate_model,
     )
+    rate_limiter = ClientRateLimiter(
+        rpm_limit=cfg.client_rpm_limit,
+        tpm_limit=cfg.client_tpm_limit,
+    )
+    output_guardrail = OutputGuardrail()
     return GatewayRuntime(
         settings=cfg,
         state_store=state_store,
         pipeline=pipeline,
+        rate_limiter=rate_limiter,
+        output_guardrail=output_guardrail,
         specserve=specserve,
         dispatcher=dispatcher,
         shadow_eval=shadow_eval,
@@ -409,6 +420,110 @@ def _build_neurogate_headers(result: PipelineResult, provider_override: str | No
     }
 
 
+def _enforce_budget_and_rate_limit(
+    rt: GatewayRuntime,
+    client_name: str,
+    raw_messages: list[dict[str, Any]],
+    *,
+    is_anthropic: bool = False,
+) -> tuple[JSONResponse | None, dict[str, str]]:
+    """Enforce optional hard daily USD budget cutoff and per-client RPM/TPM limits."""
+    if rt.settings.hard_budget_enforce and rt.settings.daily_budget_usd > 0:
+        budget_status = rt.pipeline.telemetry.get_budget_status(rt.settings.daily_budget_usd)
+        if budget_status["spent_today_usd"] >= budget_status["daily_budget_usd"]:
+            msg = (
+                f"Daily USD budget reached (${budget_status['spent_today_usd']:.4f} / "
+                f"${budget_status['daily_budget_usd']:.2f}). "
+                "Raise NEUROGATE_DAILY_BUDGET_USD or disable NEUROGATE_HARD_BUDGET_ENFORCE."
+            )
+            body: dict[str, Any] = (
+                {"type": "error", "error": {"type": "rate_limit_error", "message": msg}}
+                if is_anthropic
+                else {"error": {"message": msg, "type": "budget_exceeded", "code": "daily_budget_exceeded"}}
+            )
+            return JSONResponse(status_code=429, content=body, headers={"Retry-After": "3600"}), {}
+
+    est_in_tokens = (
+        rt.pipeline.auditor.count_messages_tokens(raw_messages)
+        if rt.rate_limiter.tpm_limit > 0
+        else 0
+    )
+    rl_dec = rt.rate_limiter.check_and_consume(client_name, est_in_tokens)
+    rl_headers: dict[str, str] = {}
+    if rl_dec.remaining_rpm is not None:
+        rl_headers["X-NeuroGate-RateLimit-Remaining-RPM"] = str(rl_dec.remaining_rpm)
+    if rl_dec.remaining_tpm is not None:
+        rl_headers["X-NeuroGate-RateLimit-Remaining-TPM"] = str(rl_dec.remaining_tpm)
+
+    if not rl_dec.allowed:
+        body = (
+            {"type": "error", "error": {"type": "rate_limit_error", "message": rl_dec.reason}}
+            if is_anthropic
+            else {"error": {"message": rl_dec.reason, "type": "rate_limit_exceeded", "code": "rate_limit_exceeded"}}
+        )
+        return (
+            JSONResponse(
+                status_code=429,
+                content=body,
+                headers={"Retry-After": str(rl_dec.retry_after_sec), **rl_headers},
+            ),
+            rl_headers,
+        )
+
+    return None, rl_headers
+
+
+def _sanitize_completion_output(
+    payload: dict[str, Any],
+    output_guardrail: OutputGuardrail,
+    pii_map: dict[str, str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run bidirectional OutputGuardrail across assistant content & tool arguments."""
+    allowed = list(pii_map.values()) if pii_map else None
+    out = copy.deepcopy(payload)
+    total_redacted = 0
+    flags: list[str] = []
+    worst_status = "PASS"
+
+    for choice in out.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        msg = choice.get("message")
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("content"), str):
+            clean, info = output_guardrail.scan_and_sanitize(
+                msg["content"], allowed_user_secrets=allowed
+            )
+            msg["content"] = clean
+            total_redacted += int(info["redacted_count"])
+            for f in info["flags"]:
+                if f not in flags:
+                    flags.append(f)
+            if info["status"] == "REDACTED":
+                worst_status = "REDACTED"
+            elif info["status"] == "WARN_DESTRUCTIVE" and worst_status == "PASS":
+                worst_status = "WARN_DESTRUCTIVE"
+        for tc in msg.get("tool_calls") or []:
+            if isinstance(tc, dict):
+                fn = tc.get("function")
+                if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
+                    clean_args, info = output_guardrail.scan_and_sanitize(
+                        fn["arguments"], allowed_user_secrets=allowed
+                    )
+                    fn["arguments"] = clean_args
+                    total_redacted += int(info["redacted_count"])
+                    for f in info["flags"]:
+                        if f not in flags:
+                            flags.append(f)
+                    if info["status"] == "REDACTED":
+                        worst_status = "REDACTED"
+                    elif info["status"] == "WARN_DESTRUCTIVE" and worst_status == "PASS":
+                        worst_status = "WARN_DESTRUCTIVE"
+
+    return out, {"status": worst_status, "redacted_count": total_redacted, "flags": flags}
+
+
 async def _stream_cached_openai_completion(
     completion: dict[str, Any],
 ) -> AsyncIterator[str]:
@@ -545,13 +660,19 @@ async def chat_completions(
     client_name = _detect_client_name(headers_dict, "/v1/chat/completions")
     raw_messages = [m.model_dump(exclude_none=True) for m in req.messages]
 
+    limit_resp, rl_headers = _enforce_budget_and_rate_limit(
+        rt, client_name, raw_messages, is_anthropic=False
+    )
+    if limit_resp is not None:
+        return limit_resp
+
     pipeline_res = rt.pipeline.process(
         req,
         endpoint="/v1/chat/completions",
         dry_run=False,
         headers=headers_dict,
     )
-    ng_headers = _build_neurogate_headers(pipeline_res)
+    ng_headers = {**_build_neurogate_headers(pipeline_res), **rl_headers}
 
     # 1. Station 1 Block
     if pipeline_res.blocked:
@@ -629,14 +750,19 @@ async def chat_completions(
                 model="mock/neurogate-local",
             )
 
-        stream_headers = _build_neurogate_headers(pipeline_res, provider_override=meta.provider)
+        stream_headers = {
+            **_build_neurogate_headers(pipeline_res, provider_override=meta.provider),
+            **rl_headers,
+        }
         stream_headers["Cache-Control"] = "no-cache"
         stream_headers["X-Accel-Buffering"] = "no"
 
         async def _stream_with_telemetry() -> AsyncIterator[str]:
             rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map)
+            allowed_secrets = list(pii_map.values()) if pii_map else None
             collected_text: list[str] = []
             stream_usage: dict[str, Any] = {}
+            first_token_ms: float | None = None
             success = True
             err_msg: str | None = None
             try:
@@ -644,6 +770,9 @@ async def chat_completions(
                     if sse_line.strip() == "data: [DONE]":
                         flushed = rehydrator.flush()
                         if flushed:
+                            flushed, _ = rt.output_guardrail.scan_and_sanitize(
+                                flushed, allowed_user_secrets=allowed_secrets
+                            )
                             collected_text.append(flushed)
                             flush_chunk = {
                                 "id": f"chatcmpl-{pipeline_res.request_id}",
@@ -667,10 +796,17 @@ async def chat_completions(
                                 delta = choices[0].get("delta") or {}
                                 content_delta = delta.get("content")
                                 if isinstance(content_delta, str) and content_delta:
+                                    if first_token_ms is None:
+                                        first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
                                     rehydrated_delta = rehydrator.feed(content_delta)
-                                    delta["content"] = rehydrated_delta
-                                    collected_text.append(rehydrated_delta)
+                                    sanitized_delta, _ = rt.output_guardrail.scan_and_sanitize(
+                                        rehydrated_delta, allowed_user_secrets=allowed_secrets
+                                    )
+                                    delta["content"] = sanitized_delta
+                                    collected_text.append(sanitized_delta)
                                     sse_line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
+                                elif delta.get("tool_calls") and first_token_ms is None:
+                                    first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
                         except json.JSONDecodeError:
                             pass
                     yield sse_line
@@ -686,6 +822,7 @@ async def chat_completions(
                     rt.pipeline,
                     fallback_text=full_text,
                 )
+                rt.rate_limiter.record_additional_tokens(client_name, out_tok)
                 rt.pipeline.record_upstream_outcome(
                     selected_provider,
                     success=success,
@@ -699,6 +836,7 @@ async def chat_completions(
                     client_name=client_name,
                     model_requested=req.model,
                     upstream_ms=up_ms,
+                    ttft_ms=first_token_ms if first_token_ms is not None else up_ms,
                     tokens_out=out_tok,
                     tokens_in_actual=in_actual,
                 )
@@ -764,14 +902,19 @@ async def chat_completions(
     rehydrated_payload = _rehydrate_completion_payload(
         dispatch_res.payload, rt.pipeline, pii_map
     )
+    rehydrated_payload, out_guard = _sanitize_completion_output(
+        rehydrated_payload, rt.output_guardrail, pii_map
+    )
 
     in_actual, out_tok = _extract_usage_tokens(rehydrated_payload, rt.pipeline)
+    rt.rate_limiter.record_additional_tokens(client_name, out_tok)
     rt.pipeline.record_audit(
         pipeline_res,
         endpoint="/v1/chat/completions",
         client_name=client_name,
         model_requested=req.model,
         upstream_ms=dispatch_res.latency_ms,
+        ttft_ms=max(0.001, dispatch_res.latency_ms),
         tokens_out=out_tok,
         tokens_in_actual=in_actual,
     )
@@ -784,7 +927,11 @@ async def chat_completions(
         primary_latency_ms=dispatch_res.latency_ms,
     )
 
-    final_headers = _build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider)
+    final_headers = {
+        **_build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider),
+        **rl_headers,
+        "X-NeuroGate-Output-Guardrail": out_guard["status"],
+    }
     return JSONResponse(content=rehydrated_payload, headers=final_headers)
 
 
@@ -812,13 +959,19 @@ async def anthropic_messages(raw_request: Request) -> Any:
     openai_req = anthropic_to_openai_request(anth_payload)
     raw_messages = copy.deepcopy(openai_req["messages"])
 
+    limit_resp, rl_headers = _enforce_budget_and_rate_limit(
+        rt, client_name, raw_messages, is_anthropic=True
+    )
+    if limit_resp is not None:
+        return limit_resp
+
     pipeline_res = rt.pipeline.process(
         openai_req,
         endpoint="/v1/messages",
         dry_run=False,
         headers=headers_dict,
     )
-    ng_headers = _build_neurogate_headers(pipeline_res)
+    ng_headers = {**_build_neurogate_headers(pipeline_res), **rl_headers}
 
     if pipeline_res.blocked:
         rt.pipeline.record_audit(
@@ -900,16 +1053,35 @@ async def anthropic_messages(raw_request: Request) -> Any:
             )
 
         anth_rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map) if pii_map else None
+        allowed_secrets = list(pii_map.values()) if pii_map else None
+
+        def _anth_post_chunk(chunk: str) -> str:
+            text = anth_rehydrator.feed(chunk) if anth_rehydrator else chunk
+            clean, _ = rt.output_guardrail.scan_and_sanitize(
+                text, allowed_user_secrets=allowed_secrets
+            )
+            return clean
+
+        def _anth_post_flush() -> str:
+            text = anth_rehydrator.flush() if anth_rehydrator else ""
+            if not text:
+                return ""
+            clean, _ = rt.output_guardrail.scan_and_sanitize(
+                text, allowed_user_secrets=allowed_secrets
+            )
+            return clean
+
         anth_stream = openai_sse_to_anthropic_sse(
             openai_sse,
             model=requested_model,
             input_tokens=input_tokens,
-            rehydrate_fn=anth_rehydrator.feed if anth_rehydrator else None,
-            rehydrate_flush_fn=anth_rehydrator.flush if anth_rehydrator else None,
+            rehydrate_fn=_anth_post_chunk,
+            rehydrate_flush_fn=_anth_post_flush,
         )
 
         async def _anth_stream_with_telemetry() -> AsyncIterator[str]:
             collected: list[str] = []
+            first_token_ms: float | None = None
             success = True
             err_msg: str | None = None
             try:
@@ -919,6 +1091,8 @@ async def anthropic_messages(raw_request: Request) -> Any:
                             try:
                                 payload = json.loads(line[5:].strip())
                                 if payload.get("type") == "content_block_delta":
+                                    if first_token_ms is None:
+                                        first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
                                     delta = payload.get("delta") or {}
                                     if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
                                         collected.append(delta["text"])
@@ -935,6 +1109,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
                 up_ms = (time.perf_counter() - t_up) * 1000.0
                 full_text = "".join(collected)
                 out_tok = rt.pipeline.auditor.count_tokens(full_text)
+                rt.rate_limiter.record_additional_tokens(client_name, out_tok)
                 rt.pipeline.record_upstream_outcome(
                     selected_provider,
                     success=success,
@@ -948,6 +1123,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
                     client_name=client_name,
                     model_requested=requested_model,
                     upstream_ms=up_ms,
+                    ttft_ms=first_token_ms if first_token_ms is not None else up_ms,
                     tokens_out=out_tok,
                 )
                 if success:
@@ -959,7 +1135,10 @@ async def anthropic_messages(raw_request: Request) -> Any:
                         primary_latency_ms=up_ms,
                     )
 
-        stream_headers = _build_neurogate_headers(pipeline_res, provider_override=meta.provider)
+        stream_headers = {
+            **_build_neurogate_headers(pipeline_res, provider_override=meta.provider),
+            **rl_headers,
+        }
         stream_headers["Cache-Control"] = "no-cache"
         stream_headers["X-Accel-Buffering"] = "no"
         return StreamingResponse(
@@ -1004,15 +1183,20 @@ async def anthropic_messages(raw_request: Request) -> Any:
     )
 
     rehydrated = _rehydrate_completion_payload(dispatch_res.payload, rt.pipeline, pii_map)
+    rehydrated, out_guard = _sanitize_completion_output(
+        rehydrated, rt.output_guardrail, pii_map
+    )
     anth_response = openai_to_anthropic_response(rehydrated, requested_model=requested_model)
 
     in_actual, out_tok = _extract_usage_tokens(rehydrated, rt.pipeline)
+    rt.rate_limiter.record_additional_tokens(client_name, out_tok)
     rt.pipeline.record_audit(
         pipeline_res,
         endpoint="/v1/messages",
         client_name=client_name,
         model_requested=requested_model,
         upstream_ms=dispatch_res.latency_ms,
+        ttft_ms=max(0.001, dispatch_res.latency_ms),
         tokens_out=out_tok,
         tokens_in_actual=in_actual,
     )
@@ -1024,7 +1208,11 @@ async def anthropic_messages(raw_request: Request) -> Any:
         primary_latency_ms=dispatch_res.latency_ms,
     )
 
-    final_headers = _build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider)
+    final_headers = {
+        **_build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider),
+        **rl_headers,
+        "X-NeuroGate-Output-Guardrail": out_guard["status"],
+    }
     return JSONResponse(content=anth_response, headers=final_headers)
 
 
@@ -1054,6 +1242,87 @@ def _get_configured_providers(rt: GatewayRuntime, spec_ok: bool = False) -> list
     return active
 
 
+@app.get("/metrics", include_in_schema=True)
+def prometheus_metrics() -> PlainTextResponse:
+    """Prometheus text exposition endpoint (`text/plain; version=0.0.4`) for Grafana / scrapers."""
+    rt = get_runtime()
+    kpis = rt.pipeline.telemetry.get_kpis()
+    budget = rt.pipeline.telemetry.get_budget_status(rt.settings.daily_budget_usd)
+    providers = rt.pipeline.bandit.get_health_snapshot()
+
+    def _esc(val: str) -> str:
+        return str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+    lines = [
+        "# HELP neurogate_requests_total Total LLM gateway requests processed.",
+        "# TYPE neurogate_requests_total counter",
+        f"neurogate_requests_total {int(kpis.get('total_requests', 0))}",
+        "# HELP neurogate_blocked_total Total requests blocked by Dual-Surface Guardrail.",
+        "# TYPE neurogate_blocked_total counter",
+        f"neurogate_blocked_total {int(kpis.get('blocked_count', 0))}",
+        "# HELP neurogate_tokens_in_raw_total Total unoptimized input tokens received.",
+        "# TYPE neurogate_tokens_in_raw_total counter",
+        f"neurogate_tokens_in_raw_total {int(kpis.get('total_tokens_raw', 0))}",
+        "# HELP neurogate_tokens_in_opt_total Total optimized input tokens sent upstream.",
+        "# TYPE neurogate_tokens_in_opt_total counter",
+        f"neurogate_tokens_in_opt_total {int(kpis.get('total_tokens_opt', 0))}",
+        "# HELP neurogate_tokens_saved_total Total input tokens saved by compression and caching.",
+        "# TYPE neurogate_tokens_saved_total counter",
+        f"neurogate_tokens_saved_total {int(kpis.get('total_tokens_saved', 0))}",
+        "# HELP neurogate_tokens_out_total Total completion output tokens generated.",
+        "# TYPE neurogate_tokens_out_total counter",
+        f"neurogate_tokens_out_total {int(kpis.get('total_tokens_out', 0))}",
+        "# HELP neurogate_cost_usd_total Cumulative estimated upstream LLM spend in USD.",
+        "# TYPE neurogate_cost_usd_total counter",
+        f"neurogate_cost_usd_total {float(kpis.get('total_cost_usd', 0.0)):.8f}",
+        "# HELP neurogate_cost_saved_usd_total Cumulative USD saved versus frontier baseline.",
+        "# TYPE neurogate_cost_saved_usd_total counter",
+        f"neurogate_cost_saved_usd_total {float(kpis.get('total_cost_saved_usd', 0.0)):.8f}",
+        "# HELP neurogate_budget_spent_today_usd Current UTC day spend in USD.",
+        "# TYPE neurogate_budget_spent_today_usd gauge",
+        f"neurogate_budget_spent_today_usd {float(budget.get('spent_today_usd', 0.0)):.6f}",
+        "# HELP neurogate_control_p50_ms Control plane median latency in milliseconds.",
+        "# TYPE neurogate_control_p50_ms gauge",
+        f"neurogate_control_p50_ms {float(kpis.get('control_p50_ms', 0.0)):.3f}",
+        "# HELP neurogate_control_p95_ms Control plane p95 latency in milliseconds.",
+        "# TYPE neurogate_control_p95_ms gauge",
+        f"neurogate_control_p95_ms {float(kpis.get('control_p95_ms', 0.0)):.3f}",
+        "# HELP neurogate_ttft_avg_ms Average upstream time-to-first-token in milliseconds.",
+        "# TYPE neurogate_ttft_avg_ms gauge",
+        f"neurogate_ttft_avg_ms {float(kpis.get('avg_ttft_ms', 0.0)):.3f}",
+        "# HELP neurogate_ttft_p95_ms Upstream time-to-first-token p95 in milliseconds.",
+        "# TYPE neurogate_ttft_p95_ms gauge",
+        f"neurogate_ttft_p95_ms {float(kpis.get('p95_ttft_ms', 0.0)):.3f}",
+        "# HELP neurogate_cache_hit_rate Fraction of non-blocked requests served from semantic cache.",
+        "# TYPE neurogate_cache_hit_rate gauge",
+        f"neurogate_cache_hit_rate {float(kpis.get('cache_hit_rate', 0.0)):.4f}",
+        "# HELP neurogate_prefix_hit_rate Fraction of non-blocked requests with aligned KV prefix.",
+        "# TYPE neurogate_prefix_hit_rate gauge",
+        f"neurogate_prefix_hit_rate {float(kpis.get('prefix_hit_rate', 0.0)):.4f}",
+        "# HELP neurogate_provider_ewma_latency_ms Provider EWMA upstream latency in milliseconds.",
+        "# TYPE neurogate_provider_ewma_latency_ms gauge",
+        "# HELP neurogate_provider_circuit_open 1 if provider circuit breaker is OPEN else 0.",
+        "# TYPE neurogate_provider_circuit_open gauge",
+        "# HELP neurogate_provider_success_rate Provider Thompson Sampling empirical success rate.",
+        "# TYPE neurogate_provider_success_rate gauge",
+    ]
+    for p in providers:
+        pname = _esc(p.get("provider", "unknown"))
+        tier = _esc(p.get("tier", "unknown"))
+        labels = f'provider="{pname}",tier="{tier}"'
+        ewma = float(p.get("ewma_latency_ms", 0.0))
+        is_open = 1 if str(p.get("circuit_state", "CLOSED")).upper() == "OPEN" else 0
+        sr = float(p.get("success_rate", 1.0))
+        lines.append(f"neurogate_provider_ewma_latency_ms{{{labels}}} {ewma:.3f}")
+        lines.append(f"neurogate_provider_circuit_open{{{labels}}} {is_open}")
+        lines.append(f"neurogate_provider_success_rate{{{labels}}} {sr:.4f}")
+
+    return PlainTextResponse(
+        "\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
+
+
 @app.get("/api/metrics")
 async def get_metrics() -> dict[str, Any]:
     rt = get_runtime()
@@ -1062,6 +1331,11 @@ async def get_metrics() -> dict[str, Any]:
         "kpis": rt.pipeline.telemetry.get_kpis(),
         "budget": rt.pipeline.telemetry.get_budget_status(rt.settings.daily_budget_usd),
         "config": rt.pipeline.get_config_state(),
+        "limits": {
+            "hard_budget_enforce": bool(rt.settings.hard_budget_enforce),
+            "client_rpm_limit": int(rt.settings.client_rpm_limit),
+            "client_tpm_limit": int(rt.settings.client_tpm_limit),
+        },
         "stations": rt.pipeline.get_station_details(specserve_available=spec_ok),
         "bandit_providers": rt.pipeline.bandit.get_health_snapshot(),
         "configured_providers": _get_configured_providers(rt, spec_ok=spec_ok),

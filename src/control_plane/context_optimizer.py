@@ -635,7 +635,114 @@ class DynamicToolPruner:
 
 
 # ---------------------------------------------------------------------------
-# 4. AdaptiveOutputPolicy ("Ponytail" Output Token Control)
+# 2b. CLILogCrusher (RTK-inspired Terminal / PyTest / Build Log Compressor)
+# ---------------------------------------------------------------------------
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+_CLI_SIGNAL_RE = re.compile(
+    r"(?:\x1b\[|PASSED|FAILED|ERROR|Traceback \(most recent call last\)|"
+    r"^\s*Collecting\s|^\s*Downloading\s|^\s*Requirement already satisfied|"
+    r"^\s*Step\s+\d+/\d+\s*:|^\s*(?:INFO|DEBUG|WARN|WARNING)\b|\bpytest\b|\bnpm\s+(?:WARN|ERR))",
+    re.IGNORECASE | re.MULTILINE,
+)
+_CLI_KEEP_LINE_RE = re.compile(
+    r"(?:FAILED|ERROR|AssertionError|Traceback|Exception|SyntaxError|TypeError|ValueError|"
+    r"^\s*E\s{2,}|^\s*>\s+|short test summary|===+.*(?:FAIL|ERROR|passed).*===+|"
+    r"npm ERR!|exit code [1-9]|fatal:|panic:)",
+    re.IGNORECASE,
+)
+_CLI_NOISE_LINE_RE = re.compile(
+    r"(?:PASSED|skipped|xfail|Collecting\s+|Downloading\s+|Using cached\s+|"
+    r"Requirement already satisfied|Installing collected|Successfully installed|"
+    r"^\s*(?:INFO|DEBUG)\b|^\s*\[?[\d:/\-\s]+\]?\s*(?:INFO|DEBUG)\b|"
+    r"^\s*(?:\.{10,}|[-=]{15,})\s*$|^\s*\d+%\s*\|[█#=\-\s]+\|)",
+    re.IGNORECASE,
+)
+
+
+class CLILogCrusher:
+    """Compresses verbose terminal, build, and test logs while preserving every error & traceback."""
+
+    def crush_text(self, text: str) -> tuple[str, dict[str, Any]]:
+        if not text or len(text) < 220 or not _CLI_SIGNAL_RE.search(text):
+            return text, {"activated": False, "ansi_stripped": 0, "lines_collapsed": 0}
+
+        cleaned, ansi_count = _ANSI_ESCAPE_RE.subn("", text)
+        raw_lines = []
+        for ln in cleaned.splitlines():
+            if "\r" in ln:
+                ln = ln.split("\r")[-1]
+            raw_lines.append(ln)
+
+        if len(raw_lines) < 8 and ansi_count == 0:
+            return text, {"activated": False, "ansi_stripped": 0, "lines_collapsed": 0}
+
+        out_lines: list[str] = []
+        noise_run: list[str] = []
+        collapsed_total = 0
+
+        def _flush_noise() -> None:
+            nonlocal collapsed_total
+            if not noise_run:
+                return
+            if len(noise_run) <= 2:
+                out_lines.extend(noise_run)
+            else:
+                out_lines.append(noise_run[0])
+                collapsed_total += len(noise_run) - 1
+                out_lines.append(f"[... {len(noise_run) - 1} repetitive CLI/test lines collapsed ...]")
+            noise_run.clear()
+
+        for ln in raw_lines:
+            stripped = ln.strip()
+            if not stripped:
+                continue
+            if _CLI_KEEP_LINE_RE.search(ln):
+                _flush_noise()
+                out_lines.append(ln)
+            elif _CLI_NOISE_LINE_RE.search(ln):
+                noise_run.append(ln)
+            else:
+                _flush_noise()
+                out_lines.append(ln)
+        _flush_noise()
+
+        result = "\n".join(out_lines)
+        if len(result) >= len(text):
+            return text, {"activated": False, "ansi_stripped": ansi_count, "lines_collapsed": 0}
+        return result, {
+            "activated": True,
+            "ansi_stripped": ansi_count,
+            "lines_collapsed": collapsed_total,
+            "chars_saved": len(text) - len(result),
+        }
+
+    def crush_messages(self, messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        blocks = 0
+        lines_collapsed = 0
+        ansi_stripped = 0
+        for msg in messages:
+            cloned = dict(msg) if isinstance(msg, dict) else msg.model_dump()
+            content = cloned.get("content")
+            if isinstance(content, str) and len(content) >= 220:
+                crushed, info = self.crush_text(content)
+                if info.get("activated"):
+                    cloned["content"] = crushed
+                    blocks += 1
+                    lines_collapsed += int(info.get("lines_collapsed", 0))
+                    ansi_stripped += int(info.get("ansi_stripped", 0))
+            out.append(cloned)
+        return out, {
+            "activated": blocks > 0,
+            "blocks_crushed": blocks,
+            "lines_collapsed": lines_collapsed,
+            "ansi_stripped": ansi_stripped,
+        }
+
+
+# ---------------------------------------------------------------------------
+# 4. AdaptiveOutputPolicy ("Ponytail" 7-Rung Coding Ladder + Prose Output Control)
 # ---------------------------------------------------------------------------
 
 OUTPUT_POLICY_DIRECTIVES: dict[str, str] = {
@@ -654,33 +761,78 @@ OUTPUT_POLICY_DIRECTIVES: dict[str, str] = {
     ),
 }
 
+PONYTAIL_CODING_DIRECTIVES: dict[str, str] = {
+    "lite": (
+        "[Output Policy: lite | Ponytail] Reuse existing codebase helpers & stdlib first; "
+        "avoid redundant wrappers or speculative abstractions while preserving validation, error handling, and security."
+    ),
+    "balanced": (
+        "[Output Policy: balanced | Ponytail 7-Rung] Before writing code, apply the 7-rung ladder: "
+        "(1) Needed? (2) Already in codebase? (3) Stdlib? (4) Native platform API? (5) Installed dep? "
+        "(6) One-liner? (7) Minimal code only. Zero boilerplate; preserve error handling, validation & security."
+    ),
+    "strict": (
+        "[Output Policy: strict | Ponytail Ultra] Strictly minimal diff via 7-rung YAGNI ladder "
+        "(exists -> reuse -> stdlib -> native -> installed -> 1-liner -> minimal code). Zero filler or wrapper bloat; "
+        "never drop error handling, security, or tests."
+    ),
+}
+
+_CODING_TASK_RE = re.compile(
+    r"(?:```|\b(?:refactor|implement|function|class|component|endpoint|pytest|unittest|dockerfile|"
+    r"typescript|python|javascript|golang|rust|fastapi|react|nextjs|css|html|bug\s*fix|fix\s+the\s+bug|"
+    r"write\s+(?:a\s+)?(?:script|code|test|plugin|middleware))\b|\.(?:py|ts|tsx|js|jsx|go|rs|java|cpp)\b)",
+    re.IGNORECASE,
+)
+
 
 class AdaptiveOutputPolicy:
-    """Injects compact output-efficiency policy without sacrificing correctness or JSON schema."""
+    """Injects compact Ponytail coding ladder or prose efficiency directive without hurting correctness."""
+
+    @staticmethod
+    def is_coding_task(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> bool:
+        if tools:
+            for t in tools:
+                fn_name = str((t.get("function") or {}).get("name", t.get("name", ""))).lower()
+                if any(k in fn_name for k in ("edit", "write", "file", "bash", "shell", "git", "code", "grep", "test")):
+                    return True
+        for msg in messages:
+            if msg.get("tool_calls"):
+                return True
+            content = msg.get("content")
+            if isinstance(content, str) and _CODING_TASK_RE.search(content):
+                return True
+        return False
 
     def apply(
         self,
         messages: list[dict[str, Any]],
         policy: Literal["off", "lite", "balanced", "strict"] = "balanced",
+        *,
+        tools: list[dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
-        directive = OUTPUT_POLICY_DIRECTIVES.get(policy, "")
+        if policy == "off":
+            return messages, False
+        is_coding = self.is_coding_task(messages, tools=tools)
+        directive = (
+            PONYTAIL_CODING_DIRECTIVES.get(policy, "")
+            if is_coding
+            else OUTPUT_POLICY_DIRECTIVES.get(policy, "")
+        )
         if not directive:
             return messages, False
 
         out = [dict(m) if isinstance(m, dict) else m.model_dump() for m in messages]
-        # Avoid duplicate injection
         for msg in out:
             content = msg.get("content")
             if isinstance(content, str) and "[Output Policy:" in content:
                 return out, False
 
-        # Append into existing system message for KV-prefix stability across turns
         for msg in out:
             if str(msg.get("role", "")) in {"system", "developer"} and isinstance(msg.get("content"), str):
                 msg["content"] = f"{msg['content'].rstrip()}\n{directive}"
                 return out, True
 
-        # No system message yet -> prepend lightweight system directive
         out.insert(0, {"role": "system", "content": directive})
         return out, True
 
@@ -983,6 +1135,7 @@ class ContextOptimizer:
         self.auditor = auditor or TokenWasteAuditor(settings=self.settings)
         self.guard = ProtectedTokenGuard()
         self.crusher = SmartCrusher()
+        self.cli_crusher = CLILogCrusher()
         self.tool_pruner = DynamicToolPruner(
             threshold=self.settings.dynamic_tool_pruning_threshold,
             top_k=self.settings.dynamic_tool_pruning_top_k,
@@ -1034,10 +1187,13 @@ class ContextOptimizer:
         work_tools = raw_tools
         details: dict[str, Any] = {}
 
-        # Step 1: SmartCrusher (lossless JSON tabularization + null stripping + whitespace cleanup)
+        # Step 1: SmartCrusher (lossless JSON tabularization + null stripping) + CLILogCrusher (RTK log collapse)
         if enable_smart_crusher:
             work_messages, crush_stats = self.crusher.crush_messages(work_messages)
             details["smart_crusher"] = crush_stats
+            work_messages, cli_stats = self.cli_crusher.crush_messages(work_messages)
+            if cli_stats.get("activated"):
+                details["cli_log_crusher"] = cli_stats
 
         # Step 2: Dynamic Tool Pruning (BM25 Top-K when len(tools) > 5)
         if enable_tool_pruning and work_tools:
@@ -1078,9 +1234,10 @@ class ContextOptimizer:
             ml_dropped_text = str(ml_stats.pop("dropped_text", ""))
             details["ml_compressor"] = ml_stats
 
-        # Step 5: Adaptive Output Policy ("Ponytail" directive)
-        work_messages, policy_applied = self.output_policy.apply(work_messages, policy=policy)
+        # Step 5: Adaptive Output Policy ("Ponytail" 7-Rung Coding Ladder / concise prose)
+        work_messages, policy_applied = self.output_policy.apply(work_messages, policy=policy, tools=work_tools)
         details["output_policy_applied"] = policy_applied
+        details["ponytail_coding_ladder"] = bool(policy_applied and self.output_policy.is_coding_task(work_messages, tools=work_tools))
 
         # Step 6: Fast Differential Protected-Token Preservation Guard
         # SmartCrusher, CacheAligner, and AdaptiveOutputPolicy are lossless on all non-null values
@@ -1175,6 +1332,7 @@ class ContextOptimizer:
             }
 
         crushed, crush_stats = self.crusher.crush_text(text_or_json)
+        crushed, cli_stats = self.cli_crusher.crush_text(crushed)
         mid_tokens = self.auditor.count_tokens(crushed)
 
         ml_stats: dict[str, Any] = {"activated": False}

@@ -24,7 +24,7 @@ import math
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import joblib
 import numpy as np
@@ -807,3 +807,81 @@ class DualSurfaceGuardrail:
             "alpha_fn": self.alpha_fn,
             "alpha_fp": self.alpha_fp,
         }
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional Output Guardrail (Kong-inspired Secret Leak & Destructive Guard)
+# ---------------------------------------------------------------------------
+
+_OUTPUT_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("openai_key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("github_pat", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    (
+        "private_key_pem",
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----",
+            re.MULTILINE,
+        ),
+    ),
+]
+
+_OUTPUT_DESTRUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("destructive_sql_drop", re.compile(r"\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE)\b", re.IGNORECASE)),
+    ("destructive_rm_rf", re.compile(r"\brm\s+-(?:[a-zA-Z]*r[a-zA-Z]*f|[a-zA-Z]*f[a-zA-Z]*r)\s+(?:/\s*$|/\*|~|\$HOME)", re.IGNORECASE)),
+    ("destructive_mkfs", re.compile(r"\b(?:mkfs\.[a-z0-9]+|dd\s+if=/dev/(?:zero|random)\s+of=/dev/sd)", re.IGNORECASE)),
+    ("fork_bomb", re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")),
+]
+
+
+class OutputGuardrail:
+    """Sub-millisecond output filter redacting unsolicited secret leaks and flagging destructive commands."""
+
+    def scan_and_sanitize(
+        self,
+        text: str,
+        *,
+        allowed_user_secrets: Iterable[str] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        if not text:
+            return text, {"status": "PASS", "redacted_count": 0, "flags": []}
+
+        allowed = {str(v) for v in (allowed_user_secrets or []) if v}
+        sanitized = text
+        redacted_count = 0
+        flags: list[str] = []
+
+        for label, pattern in _OUTPUT_SECRET_PATTERNS:
+            def _sub(match: re.Match[str], _label: str = label) -> str:
+                nonlocal redacted_count
+                val = match.group(0)
+                if val in allowed:
+                    return val
+                redacted_count += 1
+                tag = f"secret_leaked:{_label}"
+                if tag not in flags:
+                    flags.append(tag)
+                return f"[REDACTED_SECRET:{_label.upper()}]"
+
+            sanitized = pattern.sub(_sub, sanitized)
+
+        for label, pattern in _OUTPUT_DESTRUCTIVE_PATTERNS:
+            if pattern.search(sanitized):
+                tag = f"destructive:{label}"
+                if tag not in flags:
+                    flags.append(tag)
+
+        if redacted_count > 0:
+            status = "REDACTED"
+        elif any(f.startswith("destructive:") for f in flags):
+            status = "WARN_DESTRUCTIVE"
+        else:
+            status = "PASS"
+
+        return sanitized, {
+            "status": status,
+            "redacted_count": redacted_count,
+            "flags": flags,
+        }
+

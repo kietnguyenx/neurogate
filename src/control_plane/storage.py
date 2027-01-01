@@ -110,6 +110,7 @@ class SQLiteStateStore:
                     prefix_aligned INTEGER NOT NULL DEFAULT 0,
                     control_ms REAL NOT NULL DEFAULT 0.0,
                     upstream_ms REAL NOT NULL DEFAULT 0.0,
+                    ttft_ms REAL NOT NULL DEFAULT 0.0,
                     cost_usd REAL NOT NULL DEFAULT 0.0,
                     baseline_cost_usd REAL NOT NULL DEFAULT 0.0,
                     cost_saved_usd REAL NOT NULL DEFAULT 0.0,
@@ -152,6 +153,14 @@ class SQLiteStateStore:
                 );
                 """
             )
+            # Safe forward schema migration for existing SQLite databases created before v2.0
+            existing_cols = {
+                row[1] for row in cur.execute("PRAGMA table_info(audit_records)").fetchall()
+            }
+            if "ttft_ms" not in existing_cols:
+                cur.execute(
+                    "ALTER TABLE audit_records ADD COLUMN ttft_ms REAL NOT NULL DEFAULT 0.0"
+                )
             self._conn.commit()
 
     def append_audit(self, record: AuditRecord) -> None:
@@ -172,9 +181,9 @@ class SQLiteStateStore:
                     request_id, timestamp, day_key, endpoint, client_name,
                     model_requested, model_routed, provider, tier, guardrail_action,
                     tokens_in_raw, tokens_in_opt, tokens_saved, tokens_out,
-                    cache_hit, prefix_aligned, control_ms, upstream_ms,
+                    cache_hit, prefix_aligned, control_ms, upstream_ms, ttft_ms,
                     cost_usd, baseline_cost_usd, cost_saved_usd, shadow_drift
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.request_id,
@@ -195,6 +204,7 @@ class SQLiteStateStore:
                     int(bool(record.prefix_aligned)),
                     float(record.control_ms),
                     float(record.upstream_ms),
+                    float(record.ttft_ms),
                     float(record.cost_usd),
                     float(record.baseline_cost_usd),
                     float(record.cost_saved_usd),
@@ -278,6 +288,7 @@ class SQLiteStateStore:
                     prefix_aligned=bool(r["prefix_aligned"]),
                     control_ms=float(r["control_ms"]),
                     upstream_ms=float(r["upstream_ms"]),
+                    ttft_ms=float(r["ttft_ms"]) if "ttft_ms" in r.keys() and r["ttft_ms"] is not None else 0.0,
                     cost_usd=float(r["cost_usd"]),
                     baseline_cost_usd=float(r["baseline_cost_usd"]),
                     cost_saved_usd=float(r["cost_saved_usd"]),

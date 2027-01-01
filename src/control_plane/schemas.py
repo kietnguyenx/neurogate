@@ -126,6 +126,7 @@ class AuditRecord(BaseModel):
     prefix_aligned: bool = False
     control_ms: float = 0.0
     upstream_ms: float = 0.0
+    ttft_ms: float = 0.0
     cost_usd: float = 0.0
     baseline_cost_usd: float = 0.0
     cost_saved_usd: float = 0.0

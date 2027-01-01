@@ -679,6 +679,204 @@ def test_demo_readonly_mode_blocks_mutations_allows_read_and_playground() -> Non
         assert tc.delete("/api/models/any_id").status_code == 403
 
 
+def test_v2_model_aliases_client_rate_limiter_and_hard_budget_cutoff() -> None:
+    cfg = Settings(
+        db_path=":memory:",
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+        model_aliases={"fast": "gemini-2.5-flash-lite"},
+        client_rpm_limit=2,
+        client_tpm_limit=0,
+        hard_budget_enforce=False,
+    )
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc:
+        # 1. Model alias resolves fast -> gemini-2.5-flash-lite
+        r1 = tc.post(
+            "/v1/chat/completions",
+            headers={"X-NeuroGate-Client": "Codex CLI"},
+            json={"model": "fast", "messages": [{"role": "user", "content": "Hello alias 1"}]},
+        )
+        assert r1.status_code == 200
+        assert r1.headers["X-NeuroGate-Model"] == "gemini-2.5-flash-lite"
+        assert r1.headers["X-NeuroGate-RateLimit-Remaining-RPM"] == "1"
+
+        # 2. Second request uses last RPM slot; third returns 429 for Codex CLI
+        r2 = tc.post(
+            "/v1/chat/completions",
+            headers={"X-NeuroGate-Client": "Codex CLI"},
+            json={"model": "fast", "messages": [{"role": "user", "content": "Hello alias 2"}]},
+        )
+        assert r2.status_code == 200
+        r3 = tc.post(
+            "/v1/chat/completions",
+            headers={"X-NeuroGate-Client": "Codex CLI"},
+            json={"model": "fast", "messages": [{"role": "user", "content": "Hello alias 3"}]},
+        )
+        assert r3.status_code == 429
+        assert r3.json()["error"]["code"] == "rate_limit_exceeded"
+        assert int(r3.headers["Retry-After"]) >= 1
+
+        # Separate client bucket still allowed
+        r_other = tc.post(
+            "/v1/chat/completions",
+            headers={"X-NeuroGate-Client": "Claude Code"},
+            json={"model": "fast", "messages": [{"role": "user", "content": "Other client ok"}]},
+        )
+        assert r_other.status_code == 200
+
+    # 3. Hard daily budget cutoff returns 429 once spent_today >= daily_budget_usd
+    cfg_budget = Settings(
+        db_path=":memory:",
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+        daily_budget_usd=0.0001,
+        hard_budget_enforce=True,
+    )
+    rt_b = _build_runtime(settings=cfg_budget)
+    from datetime import datetime, timezone
+    from src.control_plane.schemas import AuditRecord
+
+    rt_b.state_store.append_audit(
+        AuditRecord(
+            request_id="seed-spend",
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            endpoint="/v1/chat/completions",
+            model_requested="gpt-4o",
+            model_routed="gpt-4o",
+            provider="openai_frontier",
+            tier="frontier_cloud",
+            guardrail_action="ALLOW",
+            cost_usd=0.0005,
+        )
+    )
+    app.state.runtime = rt_b
+    with TestClient(app) as tc:
+        r_blk = tc.post(
+            "/v1/chat/completions",
+            json={"model": "neurogate-auto", "messages": [{"role": "user", "content": "Over budget"}]},
+        )
+        assert r_blk.status_code == 429
+        assert r_blk.json()["error"]["code"] == "daily_budget_exceeded"
+
+
+def test_v2_output_guardrail_secret_redaction_and_destructive_flag() -> None:
+    from src.control_plane.guardrail import OutputGuardrail
+
+    og = OutputGuardrail()
+    leaked = "Here is your key: sk-proj-ABCDEF1234567890abcdef1234567890 and AKIAIOSFODNN7EXAMPLE"
+    sanitized, info = og.scan_and_sanitize(leaked)
+    assert info["status"] == "REDACTED"
+    assert info["redacted_count"] == 2
+    assert "sk-proj-" not in sanitized
+    assert "AKIAIOSFODNN7EXAMPLE" not in sanitized
+    assert "[REDACTED_SECRET:OPENAI_KEY]" in sanitized
+    assert "[REDACTED_SECRET:AWS_ACCESS_KEY]" in sanitized
+
+    # Intentionally rehydrated user secret is allowed through
+    kept, info_kept = og.scan_and_sanitize(
+        "Echo user key: AKIAIOSFODNN7EXAMPLE",
+        allowed_user_secrets=["AKIAIOSFODNN7EXAMPLE"],
+    )
+    assert info_kept["status"] == "PASS"
+    assert "AKIAIOSFODNN7EXAMPLE" in kept
+
+    # Destructive command raises WARN_DESTRUCTIVE
+    warned, info_warn = og.scan_and_sanitize("Run this SQL: DROP TABLE users; then rm -rf /")
+    assert info_warn["status"] == "WARN_DESTRUCTIVE"
+    assert any(f.startswith("destructive:") for f in info_warn["flags"])
+
+    # Verify gateway attaches X-NeuroGate-Output-Guardrail header on sync responses
+    cfg = Settings(db_path=":memory:", specserve_enabled=False, shadow_sample_rate=0.0)
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc:
+        r = tc.post(
+            "/v1/chat/completions",
+            json={"model": "neurogate-auto", "messages": [{"role": "user", "content": "Say hello cleanly"}]},
+        )
+        assert r.status_code == 200
+        assert r.headers["X-NeuroGate-Output-Guardrail"] == "PASS"
+
+
+def test_v2_sse_ttft_sqlite_migration_and_prometheus_metrics(tmp_path: Any) -> None:
+    import sqlite3
+    from src.control_plane.storage import SQLiteStateStore
+
+    # 1. Verify forward SQLite migration on legacy audit_records table missing ttft_ms
+    legacy_db = tmp_path / "legacy_v1.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE audit_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            request_id TEXT UNIQUE NOT NULL,
+            timestamp TEXT NOT NULL,
+            day_key TEXT NOT NULL,
+            endpoint TEXT NOT NULL,
+            client_name TEXT NOT NULL DEFAULT '',
+            model_requested TEXT NOT NULL,
+            model_routed TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            guardrail_action TEXT NOT NULL,
+            tokens_in_raw INTEGER NOT NULL DEFAULT 0,
+            tokens_in_opt INTEGER NOT NULL DEFAULT 0,
+            tokens_saved INTEGER NOT NULL DEFAULT 0,
+            tokens_out INTEGER NOT NULL DEFAULT 0,
+            cache_hit INTEGER NOT NULL DEFAULT 0,
+            prefix_aligned INTEGER NOT NULL DEFAULT 0,
+            control_ms REAL NOT NULL DEFAULT 0.0,
+            upstream_ms REAL NOT NULL DEFAULT 0.0,
+            cost_usd REAL NOT NULL DEFAULT 0.0,
+            baseline_cost_usd REAL NOT NULL DEFAULT 0.0,
+            cost_saved_usd REAL NOT NULL DEFAULT 0.0,
+            shadow_drift REAL
+        );
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = SQLiteStateStore(db_path=legacy_db)
+    cols = {r[1] for r in store._conn.execute("PRAGMA table_info(audit_records)").fetchall()}
+    assert "ttft_ms" in cols
+    store.close()
+
+    # 2. Verify live SSE TTFT telemetry & Prometheus GET /metrics
+    cfg = Settings(db_path=str(legacy_db), specserve_enabled=False, shadow_sample_rate=0.0)
+    app.state.runtime = _build_runtime(settings=cfg)
+    with TestClient(app) as tc:
+        with tc.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "model": "neurogate-auto",
+                "stream": True,
+                "messages": [{"role": "user", "content": "Stream TTFT verification test"}],
+            },
+        ) as resp:
+            assert resp.status_code == 200
+            _ = "".join(resp.iter_text())
+
+        audit = tc.get("/api/audit?limit=5").json()
+        assert audit["count"] >= 1
+        assert audit["records"][0]["ttft_ms"] > 0.0
+
+        m = tc.get("/api/metrics").json()
+        assert m["kpis"]["avg_ttft_ms"] > 0.0
+        assert "limits" in m
+
+        prom = tc.get("/metrics")
+        assert prom.status_code == 200
+        assert "text/plain" in prom.headers["content-type"]
+        body = prom.text
+        assert "neurogate_requests_total 1" in body
+        assert "neurogate_ttft_avg_ms" in body
+        assert "neurogate_provider_ewma_latency_ms{" in body
+        assert "neurogate_provider_circuit_open{" in body
+
+
+
 
 
 

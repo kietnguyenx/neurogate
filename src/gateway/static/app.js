@@ -2237,7 +2237,13 @@ function renderAudit() {
         el("td", {}, el("span", { className: "decision-pill mono", dataset: { decision: r.guardrail_action || "ALLOW" }, text: r.guardrail_action || "ALLOW" })),
         el("td", { className: "text-right mono", text: `${fmtInt(r.tokens_in_raw)} -> ${fmtInt(r.tokens_in_opt)}` }),
         el("td", { className: "text-right mono", text: fmtInt(r.tokens_out) }),
-        el("td", { className: "text-right mono", text: `${fmtMs(r.control_ms)} / ${fmtMs(r.upstream_ms)}` }),
+        el("td", {
+          className: "text-right mono",
+          title: num(r.ttft_ms) > 0 ? `Control ${fmtMs(r.control_ms)} · Upstream ${fmtMs(r.upstream_ms)} · TTFT ${fmtMs(r.ttft_ms)}` : "",
+          text: num(r.ttft_ms) > 0
+            ? `${fmtMs(r.control_ms)} / ${fmtMs(r.upstream_ms)} · TTFT ${fmtMs(r.ttft_ms)}`
+            : `${fmtMs(r.control_ms)} / ${fmtMs(r.upstream_ms)}`,
+        }),
         el("td", { className: "text-right mono" },
           `${fmtUsd(r.cost_usd)} `,
           el("span", { className: "text-success", text: `(+${fmtUsd(r.cost_saved_usd)})` })
@@ -2260,7 +2266,7 @@ async function loadAudit() {
 
 function exportCsv() {
   if (!state.auditRecords.length) return showToast("No records to export.", "error");
-  const cols = ["timestamp", "request_id", "client_name", "endpoint", "model_routed", "provider", "tier", "guardrail_action", "tokens_in_raw", "tokens_in_opt", "tokens_out", "control_ms", "upstream_ms", "cost_usd", "cost_saved_usd"];
+  const cols = ["timestamp", "request_id", "client_name", "endpoint", "model_routed", "provider", "tier", "guardrail_action", "tokens_in_raw", "tokens_in_opt", "tokens_out", "control_ms", "upstream_ms", "ttft_ms", "cost_usd", "cost_saved_usd"];
   const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
   const csv = [cols.join(","), ...state.auditRecords.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));

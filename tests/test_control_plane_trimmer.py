@@ -12,6 +12,7 @@ from src.config import ProviderTierConfig, Settings, get_settings
 from src.control_plane.cache_aligner import CacheAligner
 from src.control_plane.context_optimizer import (
     AdaptiveOutputPolicy,
+    CLILogCrusher,
     ContextOptimizer,
     DynamicToolPruner,
     MLPromptCompressor,
@@ -526,3 +527,56 @@ def test_context_optimizer_end_to_end_and_mcp_compress_text() -> None:
     assert mcp_res["protected_preserved"] is True
     assert mcp_res["tokens_saved"] > 0
     assert "_schema" in mcp_res["optimized_text"]
+
+
+def test_ponytail_7rung_coding_ladder_auto_activation() -> None:
+    pol = AdaptiveOutputPolicy()
+    coding_msgs = [
+        {"role": "system", "content": "You are a coding agent."},
+        {"role": "user", "content": "Refactor `def parse_orders(rows):` in src/orders.py to fix a KeyError bug."},
+    ]
+    assert pol.is_coding_task(coding_msgs) is True
+    out_code, applied = pol.apply(coding_msgs, policy="balanced")
+    assert applied is True
+    sys_code = out_code[0]["content"]
+    assert "[Output Policy: balanced | Ponytail 7-Rung]" in sys_code
+    assert "7-rung ladder" in sys_code
+    out_strict, _ = pol.apply(coding_msgs, policy="strict")
+    assert "YAGNI" in out_strict[0]["content"]
+
+    legal_msgs = [
+        {"role": "system", "content": "You are a legal assistant."},
+        {"role": "user", "content": "Giải thích hiệu lực hợp đồng theo Điều 117 Bộ luật Dân sự 2015."},
+    ]
+    assert pol.is_coding_task(legal_msgs) is False
+    out_legal, applied_legal = pol.apply(legal_msgs, policy="balanced")
+    assert applied_legal is True
+    assert "Ponytail 7-Rung" not in out_legal[0]["content"]
+    assert "[Output Policy: balanced]" in out_legal[0]["content"]
+
+
+def test_cli_log_crusher_strips_ansi_collapses_passed_keeps_failures() -> None:
+    crusher = CLILogCrusher()
+    passed_lines = [f"\x1b[32mtests/test_suite.py::test_case_{i:02d} PASSED\x1b[0m" for i in range(40)]
+    raw_log = "\n".join(
+        [
+            "============================= test session starts =============================",
+            *passed_lines,
+            "\x1b[31mtests/test_suite.py::test_critical_bug FAILED\x1b[0m",
+            "Traceback (most recent call last):",
+            '  File "src/app.py", line 42, in run',
+            "AssertionError: expected status 200 got 500",
+            "1 failed, 40 passed in 2.14s",
+        ]
+    )
+    crushed, stats = crusher.crush_text(raw_log)
+    assert stats["activated"] is True
+    assert stats["ansi_stripped"] > 0
+    assert stats["lines_collapsed"] >= 30
+    assert "\x1b[" not in crushed
+    assert len(crushed) < len(raw_log) * 0.5
+    # Critical failure lines MUST survive 100% intact
+    assert "test_critical_bug FAILED" in crushed
+    assert "Traceback (most recent call last):" in crushed
+    assert "AssertionError: expected status 200 got 500" in crushed
+    assert "1 failed, 40 passed" in crushed

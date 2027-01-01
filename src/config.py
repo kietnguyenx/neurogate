@@ -175,6 +175,28 @@ def _env_float(key: str, default: float) -> float:
         return default
 
 
+def _env_csv_list(key: str) -> list[str]:
+    raw = _env_str(key, "")
+    if not raw:
+        return []
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _env_aliases(key: str) -> dict[str, str]:
+    raw = _env_str(key, "")
+    if not raw:
+        return {}
+    out: dict[str, str] = {}
+    for pair in raw.split(","):
+        if "=" not in pair:
+            continue
+        k, v = pair.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k and v:
+            out[k.lower()] = v
+    return out
+
+
 class Settings(BaseModel):
     """Runtime settings for the NeuroGate Gateway and 6-Station Control Plane."""
 
@@ -222,6 +244,11 @@ class Settings(BaseModel):
     shadow_candidate_model: str = "mock/neurogate-shadow"
     pii_redaction_enabled: bool = True
     daily_budget_usd: float = Field(default=10.0, ge=0.0)
+    hard_budget_enforce: bool = False
+    client_rpm_limit: int = Field(default=0, ge=0)
+    client_tpm_limit: int = Field(default=0, ge=0)
+    model_aliases: dict[str, str] = Field(default_factory=dict)
+    fallback_chain: list[str] = Field(default_factory=list)
 
     # Serving resilience settings
     hedge_timeout_sec: float = Field(default=3.0, ge=0.1)
@@ -318,6 +345,11 @@ class Settings(BaseModel):
             shadow_candidate_model=_env_str("SHADOW_CANDIDATE_MODEL", "mock/neurogate-shadow"),
             pii_redaction_enabled=_env_bool("PII_REDACTION_ENABLED", True),
             daily_budget_usd=max(0.0, _env_float("DAILY_BUDGET_USD", 10.0)),
+            hard_budget_enforce=_env_bool("HARD_BUDGET_ENFORCE", False),
+            client_rpm_limit=max(0, _env_int("CLIENT_RPM_LIMIT", 0)),
+            client_tpm_limit=max(0, _env_int("CLIENT_TPM_LIMIT", 0)),
+            model_aliases=_env_aliases("MODEL_ALIASES"),
+            fallback_chain=_env_csv_list("FALLBACK_CHAIN"),
             hedge_timeout_sec=max(0.1, _env_float("HEDGE_TIMEOUT_SEC", 3.0)),
             upstream_timeout_sec=max(1.0, _env_float("UPSTREAM_TIMEOUT_SEC", 60.0)),
             db_path=_env_str("DB_PATH", "data/neurogate.db"),

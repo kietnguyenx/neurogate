@@ -56,6 +56,7 @@ class TelemetryStore:
         self._lock = threading.RLock()
         self._records: deque[AuditRecord] = deque(maxlen=self.max_records)
         self._control_latencies: deque[float] = deque(maxlen=self.max_records)
+        self._ttft_latencies: deque[float] = deque(maxlen=self.max_records)
         self._station_latencies: dict[str, deque[float]] = {
             "guardrail": deque(maxlen=200),
             "cache_aligner": deque(maxlen=200),
@@ -111,6 +112,8 @@ class TelemetryStore:
             for rec in self._store.load_recent_audits(limit=self.max_records):
                 self._records.append(rec)
                 self._control_latencies.append(max(0.0, float(rec.control_ms)))
+                if float(rec.ttft_ms) > 0.0:
+                    self._ttft_latencies.append(float(rec.ttft_ms))
 
     def subscribe(self, maxsize: int = 128) -> asyncio.Queue[dict[str, Any]]:
         """Register an async subscriber queue for live telemetry events."""
@@ -174,6 +177,8 @@ class TelemetryStore:
         with self._lock:
             self._records.append(audit)
             self._control_latencies.append(max(0.0, float(audit.control_ms)))
+            if float(audit.ttft_ms) > 0.0:
+                self._ttft_latencies.append(float(audit.ttft_ms))
 
             self._total_requests += 1
             if audit.guardrail_action == "BLOCK":
@@ -239,6 +244,9 @@ class TelemetryStore:
             lats = list(self._control_latencies)
             p50 = round(float(np.percentile(lats, 50)), 3) if lats else 0.0
             p95 = round(float(np.percentile(lats, 95)), 3) if lats else 0.0
+            ttfts = list(self._ttft_latencies)
+            avg_ttft = round(float(np.mean(ttfts)), 3) if ttfts else 0.0
+            p95_ttft = round(float(np.percentile(ttfts, 95)), 3) if ttfts else 0.0
 
             avg_comp_pct = (
                 round((self._total_tokens_saved / self._total_tokens_raw) * 100.0, 2)
@@ -280,6 +288,8 @@ class TelemetryStore:
                 "prefix_hit_rate": prefix_hit_rate,
                 "control_p50_ms": p50,
                 "control_p95_ms": p95,
+                "avg_ttft_ms": avg_ttft,
+                "p95_ttft_ms": p95_ttft,
                 "local_route_pct": local_route_pct,
                 "blocked_count": self._blocked_count,
                 "cache_hit_rate": cache_hit_rate,
@@ -721,6 +731,7 @@ class ControlPlanePipeline:
         client_name: str = "",
         model_requested: str = "neurogate-auto",
         upstream_ms: float = 0.0,
+        ttft_ms: float = 0.0,
         tokens_out: int = 0,
         tokens_in_actual: int | None = None,
         actual_cost_usd: float | None = None,
@@ -783,6 +794,7 @@ class ControlPlanePipeline:
             prefix_aligned=prefix_aligned,
             control_ms=result.total_control_ms,
             upstream_ms=round(float(upstream_ms), 3),
+            ttft_ms=round(max(0.0, float(ttft_ms)), 3),
             cost_usd=round(cost_usd, 8),
             baseline_cost_usd=round(baseline_usd, 8),
             cost_saved_usd=round(cost_saved, 8),
