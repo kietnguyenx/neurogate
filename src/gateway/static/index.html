@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=18" />
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
-  <script src="/static/app.js?v=18" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <script src="/static/app.js?v=19" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -366,25 +366,18 @@
             </div>
 
             <div class="pane-scroll">
-              <div class="preset-bar" role="group" aria-label="Prompt Presets">
-                <button type="button" class="btn btn-preset" data-preset="querylens_sql">SQL Query</button>
-                <button type="button" class="btn btn-preset" data-preset="securedoc_legal">Legal RAG</button>
-                <button type="button" class="btn btn-preset" data-preset="indirect_injection">Indirect Injection</button>
-                <button type="button" class="btn btn-preset" data-preset="pii_json">PII &amp; JSON</button>
-              </div>
-
               <div class="field-group">
                 <label for="pgUserPrompt" class="muted-label">User Prompt</label>
-                <textarea id="pgUserPrompt" class="code-textarea" rows="5" placeholder="Enter prompt or click a preset above..."></textarea>
+                <textarea id="pgUserPrompt" class="code-textarea" rows="6" autocomplete="off" spellcheck="false" placeholder="Enter prompt to analyze or send through NeuroGate..."></textarea>
               </div>
 
               <details id="pgContextDetails" class="disclosure-box">
                 <summary class="disclosure-summary">
                   <span>External RAG / Tool Context</span>
-                  <span id="pgContextBadge" class="mono muted-label">Empty</span>
+                  <span id="pgContextBadge" class="mono muted-label">Optional</span>
                 </summary>
                 <div class="disclosure-body">
-                  <textarea id="pgContextInput" class="code-textarea mono" rows="5" placeholder="Optional retrieved chunks or JSON tool output..."></textarea>
+                  <textarea id="pgContextInput" class="code-textarea mono" rows="5" autocomplete="off" spellcheck="false" placeholder="Optional retrieved chunks, JSON tool output, or CLI/pytest logs..."></textarea>
                 </div>
               </details>
 
@@ -398,14 +391,14 @@
                 <button type="button" id="btnClear" class="btn btn-ghost push-right">Clear</button>
               </div>
 
-              <div class="response-block">
+              <div id="execResponseBlock" class="response-block hidden">
                 <div class="response-head">
                   <span class="pane-title">Gateway Output</span>
                   <span id="execStatusPill" class="status-pill mono" data-state="idle">IDLE</span>
                 </div>
                 <div id="execHeadersStrip" class="chip-strip mono hidden"></div>
                 <div id="execErrorAlert" class="inline-alert hidden" role="alert"></div>
-                <pre id="execResponseOutput" class="response-pre mono">Click Analyze (dry-run) or Send via Gateway to test live.</pre>
+                <pre id="execResponseOutput" class="response-pre mono"></pre>
               </div>
             </div>
           </div>
@@ -458,7 +451,7 @@
             <div class="inspector-section grow">
               <div class="section-head">
                 <span class="pane-title">3. Token X-Ray &amp; Trace</span>
-                <div class="segmented" role="group" aria-label="View Mode">
+                <div id="optViewSwitch" class="segmented hidden" role="group" aria-label="View Mode">
                   <button type="button" id="btnViewDiff" class="mode-btn active" aria-pressed="true">Diff</button>
                   <button type="button" id="btnViewJson" class="mode-btn" aria-pressed="false">JSON</button>
                 </div>
@@ -470,16 +463,18 @@
                 <div class="metric-kv"><span class="muted-label">Prefix</span><span id="optPrefixHash">—</span></div>
               </div>
 
-              <div id="pgTraceChips" class="chip-strip mono"></div>
+              <div id="pgTraceChips" class="chip-strip mono hidden"></div>
 
-              <div id="optDiffContainer" class="diff-grid">
+              <div id="optEmptyState" class="pg-empty-hint mono">Run Analyze to inspect token diff &amp; control trace.</div>
+
+              <div id="optDiffContainer" class="diff-grid hidden">
                 <div class="diff-pane">
                   <div class="diff-head">Original</div>
-                  <pre id="optOriginalPreview" class="diff-pre mono">—</pre>
+                  <pre id="optOriginalPreview" class="diff-pre mono"></pre>
                 </div>
                 <div class="diff-pane">
                   <div class="diff-head">Optimized</div>
-                  <pre id="optOptimizedPreview" class="diff-pre mono">—</pre>
+                  <pre id="optOptimizedPreview" class="diff-pre mono"></pre>
                 </div>
               </div>
 

@@ -285,8 +285,6 @@ body {
 .btn-accent { background: var(--success-dim); border-color: var(--success); color: var(--success); font-weight: 600; }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn-ghost:hover:not(:disabled) { color: var(--fg); border-color: var(--border); }
-.btn-preset { padding: 3px 9px; font-size: 11.5px; background: var(--bg); }
-.btn-preset.active { border-color: var(--primary); color: var(--fg); background: var(--hover); }
 
 .select-input, .text-input {
   background: var(--bg);
@@ -895,7 +893,6 @@ body {
   flex-direction: column;
   gap: 10px;
 }
-.preset-bar { display: flex; flex-wrap: wrap; gap: 6px; }
 .field-group { display: flex; flex-direction: column; gap: 5px; }
 
 .code-textarea {
@@ -974,8 +971,18 @@ body {
   color: var(--muted);
 }
 .chip strong { color: var(--fg); font-weight: 600; }
+.chip[data-tone="ok"] { border-color: var(--success); color: var(--success); background: var(--success-dim); }
 .chip[data-tone="warn"] { border-color: var(--warning); color: var(--warning); }
 .chip[data-tone="error"] { border-color: var(--error); color: var(--error); }
+
+.pg-empty-hint {
+  padding: 14px 12px;
+  border-radius: 5px;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: center;
+}
 
 .inspector-section {
   flex-shrink: 0;
