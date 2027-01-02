@@ -515,7 +515,7 @@ def run_stdio_fallback() -> None:
 
 
 def run_self_test() -> dict[str, Any]:
-    """Verify all 4 MCP tools and JSON-RPC 2.0 protocol handlers end-to-end."""
+    """Verify all 5 MCP tools and JSON-RPC 2.0 protocol handlers end-to-end."""
     sample_json = json.dumps(
         [
             {
@@ -593,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run end-to-end self-test on all 4 MCP tools and JSON-RPC protocol handler.",
+        help="Run end-to-end self-test on all 5 MCP tools and JSON-RPC protocol handler.",
     )
     args = parser.parse_args(argv)
 

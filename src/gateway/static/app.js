@@ -1360,7 +1360,10 @@ function renderMetrics(data) {
   byId("kpiPrefixSub").textContent = `Prefix ${(num(k.prefix_hit_rate) * 100).toFixed(0)}%`;
 
   byId("kpiP95Latency").textContent = fmtMs(p95);
-  byId("kpiP50Sub").textContent = `P50 ${fmtMs(k.control_p50_ms)}`;
+  const avgTtft = num(k.avg_ttft_ms, 0);
+  byId("kpiP50Sub").textContent = avgTtft > 0
+    ? `P50 ${fmtMs(k.control_p50_ms)} · TTFT ${fmtMs(avgTtft)}`
+    : `P50 ${fmtMs(k.control_p50_ms)}`;
   byId("kpiLocalPct").textContent = `${num(k.local_route_pct).toFixed(0)}%`;
   byId("kpiBlockedCount").textContent = fmtInt(k.blocked_count);
 
@@ -1420,6 +1423,7 @@ async function loadModelsList() {
 
     const groups = {
       auto_router: { label: "Auto Router", items: [] },
+      alias: { label: "Model Aliases", items: [] },
       local: { label: "Local GPU / SpecServe", items: [] },
       cheap_cloud: { label: "Cheap Cloud", items: [] },
       frontier_cloud: { label: "Frontier Cloud", items: [] },
@@ -1597,9 +1601,17 @@ function renderAnalysis(data) {
   byId("optCompPct").textContent = `${(num(opt.compression_ratio) * 100).toFixed(1)}%`;
   byId("optPrefixHash").textContent = opt.prefix_hash ? String(opt.prefix_hash).slice(0, 8) : "—";
 
-  byId("pgTraceChips").replaceChildren(
-    ...(data.traces || []).map((t) => el("span", { className: "chip" }, el("strong", { text: `${t.station} ` }), fmtMs(t.latency_ms)))
+  const traceChips = (data.traces || []).map((t) =>
+    el("span", { className: "chip" }, el("strong", { text: `${t.station} ` }), fmtMs(t.latency_ms))
   );
+  const optDetails = opt.details || {};
+  if (optDetails.ponytail_coding_ladder) {
+    traceChips.push(el("span", { className: "chip", dataset: { tone: "ok" }, text: "Ponytail 7-Rung" }));
+  }
+  if (optDetails.cli_log_crusher?.activated) {
+    traceChips.push(el("span", { className: "chip", dataset: { tone: "ok" }, text: `CLI Crusher (-${fmtInt(optDetails.cli_log_crusher.lines_collapsed)} lines)` }));
+  }
+  byId("pgTraceChips").replaceChildren(...traceChips);
 
   const fmtMsgs = (msgs) => (Array.isArray(msgs) ? msgs.map((m) => `[${m.role}] ${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`).join("\n\n") : "—");
   byId("optOriginalPreview").textContent = fmtMsgs(data.original_messages);
@@ -1624,7 +1636,7 @@ async function runAnalyze() {
       body: JSON.stringify({
         model: modelVal,
         user_prompt: prompt,
-        context: context || null,
+        context: context || "",
         output_policy: state.config.output_policy,
         cost_quality_bias: state.config.cost_quality_bias,
         pii_redaction_enabled: state.config.pii_redaction_enabled,
@@ -1674,7 +1686,16 @@ async function runSend() {
       body: JSON.stringify({ model: modelVal, messages, stream }),
     });
 
-    const hdrKeys = ["X-NeuroGate-Route", "X-NeuroGate-Provider", "X-NeuroGate-Model", "X-NeuroGate-Tokens-Saved", "X-NeuroGate-Control-Ms", "X-NeuroGate-Cache-Hit"];
+    const hdrKeys = [
+      "X-NeuroGate-Route",
+      "X-NeuroGate-Provider",
+      "X-NeuroGate-Model",
+      "X-NeuroGate-Tokens-Saved",
+      "X-NeuroGate-Control-Ms",
+      "X-NeuroGate-Cache-Hit",
+      "X-NeuroGate-Output-Guardrail",
+      "X-NeuroGate-RateLimit-Remaining-RPM",
+    ];
     const chips = hdrKeys
       .map((k) => [k.replace("X-NeuroGate-", ""), res.headers.get(k)])
       .filter(([, v]) => v)

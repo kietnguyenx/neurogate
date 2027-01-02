@@ -32,6 +32,7 @@
   --error: #f87171;
   --error-dim: rgba(248, 113, 113, 0.14);
   --grid-line: rgba(244, 244, 245, 0.042);
+  --dur: 0.82s;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }

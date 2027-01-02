@@ -437,3 +437,265 @@ async def openai_sse_to_anthropic_sse(
         },
     )
     yield _sse_event("message_stop", {"type": "message_stop"})
+
+
+# ---------------------------------------------------------------------------
+# Reverse Translation: OpenAI Request -> Native Anthropic Upstream API
+# ---------------------------------------------------------------------------
+
+_ANTHROPIC_STOP_TO_OPENAI = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "max_tokens": "length",
+    "tool_use": "tool_calls",
+}
+
+
+def openai_to_anthropic_request(
+    openai_payload: dict[str, Any],
+    model: str,
+    *,
+    stream: bool = False,
+) -> dict[str, Any]:
+    """Translate a canonical OpenAI chat request into native Anthropic `/v1/messages` JSON."""
+    system_parts: list[str] = []
+    anth_messages: list[dict[str, Any]] = []
+
+    for msg in openai_payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role", "user")).lower()
+        content = msg.get("content")
+        text_content = ""
+        if isinstance(content, str):
+            text_content = content
+        elif isinstance(content, list):
+            text_content = "\n".join(
+                str(b.get("text", ""))
+                for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+
+        if role == "system":
+            if text_content:
+                system_parts.append(text_content)
+            continue
+
+        if role == "tool":
+            anth_messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": str(msg.get("tool_call_id") or "tool_call"),
+                            "content": text_content,
+                        }
+                    ],
+                }
+            )
+            continue
+
+        if role == "assistant" and msg.get("tool_calls"):
+            blocks: list[dict[str, Any]] = []
+            if text_content:
+                blocks.append({"type": "text", "text": text_content})
+            for tc in msg.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                fn = tc.get("function") or {}
+                raw_args = fn.get("arguments", "{}")
+                try:
+                    parsed_in = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                except Exception:
+                    parsed_in = {"raw": raw_args}
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": str(tc.get("id") or f"toolu_{uuid.uuid4().hex[:10]}"),
+                        "name": str(fn.get("name", "")),
+                        "input": parsed_in if isinstance(parsed_in, dict) else {"value": parsed_in},
+                    }
+                )
+            anth_messages.append({"role": "assistant", "content": blocks})
+            continue
+
+        mapped_role = "assistant" if role == "assistant" else "user"
+        anth_messages.append({"role": mapped_role, "content": text_content or " "})
+
+    if not anth_messages:
+        anth_messages = [{"role": "user", "content": "Hello"}]
+
+    body: dict[str, Any] = {
+        "model": model,
+        "max_tokens": int(openai_payload.get("max_tokens") or openai_payload.get("max_completion_tokens") or 1024),
+        "messages": anth_messages,
+        "stream": stream,
+    }
+    if system_parts:
+        body["system"] = "\n\n".join(system_parts)
+    if openai_payload.get("temperature") is not None:
+        body["temperature"] = openai_payload["temperature"]
+    if openai_payload.get("top_p") is not None:
+        body["top_p"] = openai_payload["top_p"]
+    if openai_payload.get("stop"):
+        stop_v = openai_payload["stop"]
+        body["stop_sequences"] = [stop_v] if isinstance(stop_v, str) else list(stop_v)
+
+    if isinstance(openai_payload.get("tools"), list) and openai_payload["tools"]:
+        anth_tools = []
+        for t in openai_payload["tools"]:
+            if not isinstance(t, dict):
+                continue
+            fn = t.get("function") or {}
+            anth_tools.append(
+                {
+                    "name": str(fn.get("name", "")),
+                    "description": str(fn.get("description", "")),
+                    "input_schema": fn.get("parameters") or {"type": "object", "properties": {}},
+                }
+            )
+        if anth_tools:
+            body["tools"] = anth_tools
+
+    return body
+
+
+def anthropic_to_openai_response(
+    anth_response: dict[str, Any],
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Translate a native Anthropic `/v1/messages` response back into OpenAI chat completion format."""
+    import time as _time
+
+    text_parts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for block in anth_response.get("content") or []:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text":
+            text_parts.append(str(block.get("text", "")))
+        elif btype == "tool_use":
+            tool_calls.append(
+                {
+                    "id": str(block.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+                    "type": "function",
+                    "function": {
+                        "name": str(block.get("name", "")),
+                        "arguments": json.dumps(block.get("input") or {}, ensure_ascii=False),
+                    },
+                }
+            )
+
+    msg: dict[str, Any] = {
+        "role": "assistant",
+        "content": "".join(text_parts) if text_parts else (None if tool_calls else ""),
+    }
+    if tool_calls:
+        msg["tool_calls"] = tool_calls
+
+    stop_reason = str(anth_response.get("stop_reason") or "end_turn")
+    finish_reason = _ANTHROPIC_STOP_TO_OPENAI.get(stop_reason, "stop")
+    usage = anth_response.get("usage") or {}
+    in_tok = int(usage.get("input_tokens") or 0)
+    out_tok = int(usage.get("output_tokens") or 0)
+    cid = str(anth_response.get("id") or f"chatcmpl-anth-{uuid.uuid4().hex[:12]}")
+
+    return {
+        "id": cid,
+        "object": "chat.completion",
+        "created": int(_time.time()),
+        "model": model or str(anth_response.get("model") or "claude-sonnet-4-5"),
+        "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason}],
+        "usage": {
+            "prompt_tokens": in_tok,
+            "completion_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+        },
+    }
+
+
+async def anthropic_sse_to_openai_sse(
+    anth_lines: AsyncIterator[str],
+    model: str,
+) -> AsyncIterator[str]:
+    """Translate native Anthropic Messages SSE lines into canonical OpenAI SSE chunks."""
+    import time as _time
+
+    cid = f"chatcmpl-anth-{uuid.uuid4().hex[:12]}"
+    created = int(_time.time())
+    in_tok = 0
+    out_tok = 0
+    finish_reason = "stop"
+    sent_role = False
+
+    async for line in anth_lines:
+        s = line.strip()
+        if not s.startswith("data:"):
+            continue
+        raw = s[5:].strip()
+        if not raw or raw == "[DONE]":
+            continue
+        try:
+            ev = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        etype = ev.get("type")
+        if etype == "message_start":
+            usage = (ev.get("message") or {}).get("usage") or {}
+            in_tok = int(usage.get("input_tokens") or 0)
+            if not sent_role:
+                sent_role = True
+                chunk = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+        elif etype == "content_block_delta":
+            delta = ev.get("delta") or {}
+            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                if not sent_role:
+                    sent_role = True
+                    role_c = {
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                    }
+                    yield f"data: {json.dumps(role_c, ensure_ascii=False)}\n\n"
+                chunk = {
+                    "id": cid,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": {"content": delta["text"]}, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+        elif etype == "message_delta":
+            usage = ev.get("usage") or {}
+            if usage.get("output_tokens"):
+                out_tok = int(usage["output_tokens"])
+            sr = (ev.get("delta") or {}).get("stop_reason")
+            if sr:
+                finish_reason = _ANTHROPIC_STOP_TO_OPENAI.get(str(sr), "stop")
+
+    stop_chunk: dict[str, Any] = {
+        "id": cid,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+    }
+    if in_tok or out_tok:
+        stop_chunk["usage"] = {
+            "prompt_tokens": in_tok,
+            "completion_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+        }
+    yield f"data: {json.dumps(stop_chunk, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"

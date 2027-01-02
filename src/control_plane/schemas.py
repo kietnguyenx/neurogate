@@ -147,8 +147,8 @@ class PlaygroundAnalyzeRequest(BaseModel):
 
     model: str = "neurogate-auto"
     user_prompt: str
-    context: str = ""
-    system_prompt: str = ""
+    context: str | None = ""
+    system_prompt: str | None = ""
     tools: list[dict[str, Any]] | None = None
     output_policy: Literal["off", "lite", "balanced", "strict"] | None = None
     cost_quality_bias: float | None = Field(default=None, ge=0.0, le=1.0)

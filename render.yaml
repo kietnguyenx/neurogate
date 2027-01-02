@@ -23,5 +23,9 @@ services:
         value: "50000"
       - key: DAILY_BUDGET_USD
         value: "10.0"
+      - key: NEUROGATE_HARD_BUDGET_ENFORCE
+        value: "true"
+      - key: NEUROGATE_CLIENT_RPM_LIMIT
+        value: "60"
       - key: NEUROGATE_DEMO_READONLY
         value: "true"

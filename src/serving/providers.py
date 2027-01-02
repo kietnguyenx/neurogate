@@ -223,6 +223,7 @@ class ProviderConfig:
     tier: str = "local"
     extra_headers: dict[str, str] = field(default_factory=dict)
     is_mock: bool = False
+    protocol: str = "openai"
 
 
 @dataclass
@@ -744,6 +745,27 @@ class UpstreamDispatcher:
         openrouter_url = str(
             self._get_attr("openrouter_upstream_url", "https://openrouter.ai/api/v1")
         ).rstrip("/")
+        anthropic_key_raw = self._get_attr("anthropic_api_key", None)
+        anthropic_key = self._key_pool.acquire("anthropic", anthropic_key_raw)
+        anthropic_url = str(
+            self._get_attr("anthropic_upstream_url", "https://api.anthropic.com")
+        ).rstrip("/")
+
+        if (
+            pname in {"anthropic", "anthropic_frontier", "claude"}
+            or (mname.startswith("claude") and "/" not in mname)
+        ):
+            if anthropic_key:
+                return ProviderConfig(
+                    name="anthropic_frontier",
+                    base_url=anthropic_url,
+                    api_key=str(anthropic_key),
+                    default_model=mname or "claude-sonnet-4-5",
+                    tier="frontier_cloud",
+                    extra_headers={"anthropic-version": "2023-06-01"},
+                    is_mock=False,
+                    protocol="anthropic",
+                )
 
         if pname in {"gemini", "gemini_flash", "gemini_flash_lite", "gemini_pro", "google"} or mname.startswith("gemini"):
             if gemini_key:
@@ -802,6 +824,17 @@ class UpstreamDispatcher:
                     extra_headers={"X-Title": "NeuroGate AI Gateway"},
                     is_mock=False,
                 )
+            if anthropic_key:
+                return ProviderConfig(
+                    name="anthropic_frontier",
+                    base_url=anthropic_url,
+                    api_key=str(anthropic_key),
+                    default_model=mname if mname.startswith("claude") else "claude-sonnet-4-5",
+                    tier="frontier_cloud",
+                    extra_headers={"anthropic-version": "2023-06-01"},
+                    is_mock=False,
+                    protocol="anthropic",
+                )
 
         # Graceful deterministic mock fallback when no cloud API key is configured
         is_frontier = (
@@ -841,6 +874,55 @@ class UpstreamDispatcher:
         body["stream"] = stream
         return body
 
+    def _key_namespace_and_pool(self, cfg: ProviderConfig) -> tuple[str, str | None]:
+        key_ns = (
+            "anthropic"
+            if cfg.protocol == "anthropic" or "anthropic" in cfg.name
+            else (
+                "gemini"
+                if "gemini" in cfg.name
+                else (
+                    "openrouter"
+                    if "openrouter" in cfg.name
+                    else ("openai" if "openai" in cfg.name else cfg.name)
+                )
+            )
+        )
+        raw_pool_str = (
+            self._get_attr(f"{key_ns}_api_key", None)
+            if key_ns in {"gemini", "openai", "openrouter", "anthropic"}
+            else cfg.api_key
+        )
+        return key_ns, raw_pool_str
+
+    def _build_upstream_request(
+        self,
+        cfg: ProviderConfig,
+        request_payload: dict[str, Any],
+        *,
+        stream: bool,
+        api_key: str | None,
+    ) -> tuple[str, dict[str, Any], dict[str, str]]:
+        headers = {"Content-Type": "application/json", **cfg.extra_headers}
+        if stream:
+            headers["Accept"] = "text/event-stream"
+
+        if cfg.protocol == "anthropic":
+            from src.gateway.anthropic_adapter import openai_to_anthropic_request
+
+            if api_key:
+                headers["x-api-key"] = api_key
+            headers.setdefault("anthropic-version", "2023-06-01")
+            endpoint = f"{cfg.base_url}/messages" if cfg.base_url.endswith("/v1") else f"{cfg.base_url}/v1/messages"
+            body = openai_to_anthropic_request(request_payload, cfg.default_model, stream=stream)
+            return endpoint, body, headers
+
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        endpoint = f"{cfg.base_url}/chat/completions"
+        body = self._prepare_openai_body(request_payload, cfg.default_model, stream=stream)
+        return endpoint, body, headers
+
     async def chat_completion(
         self,
         request_payload: dict[str, Any],
@@ -849,7 +931,7 @@ class UpstreamDispatcher:
         *,
         _allow_fallback: bool = True,
     ) -> DispatchResult:
-        """Execute a non-streaming OpenAI-compatible chat completion with JSON auto-repair."""
+        """Execute a non-streaming OpenAI-compatible or native Anthropic completion with JSON auto-repair."""
         t0 = time.perf_counter()
         cfg = self.resolve_provider(provider, model)
         response_format = request_payload.get("response_format")
@@ -909,31 +991,21 @@ class UpstreamDispatcher:
                 json_repaired=was_repaired,
             )
 
-        body = self._prepare_openai_body(request_payload, cfg.default_model, stream=False)
-        key_ns = (
-            "gemini"
-            if "gemini" in cfg.name
-            else ("openrouter" if "openrouter" in cfg.name else ("openai" if "openai" in cfg.name else cfg.name))
-        )
-        raw_pool_str = (
-            self._get_attr(f"{key_ns}_api_key", None)
-            if key_ns in {"gemini", "openai", "openrouter"}
-            else cfg.api_key
-        )
+        key_ns, raw_pool_str = self._key_namespace_and_pool(cfg)
         max_attempts = max(1, min(4, len(self._key_pool.split_keys(raw_pool_str))))
         active_key = cfg.api_key
         last_exc: Exception | None = None
 
         for attempt in range(max_attempts):
-            headers = {"Content-Type": "application/json", **cfg.extra_headers}
-            if active_key:
-                headers["Authorization"] = f"Bearer {active_key}"
-
-            resp = await self._client.post(
-                f"{cfg.base_url}/chat/completions",
-                json=body,
-                headers=headers,
+            endpoint, body, headers = self._build_upstream_request(
+                cfg, request_payload, stream=False, api_key=active_key
             )
+            try:
+                resp = await self._client.post(endpoint, json=body, headers=headers)
+            except Exception as exc:
+                last_exc = exc
+                break
+
             if resp.status_code == 429 and active_key and attempt + 1 < max_attempts:
                 retry_hdr = resp.headers.get("Retry-After")
                 retry_sec = float(retry_hdr) if (retry_hdr and retry_hdr.isdigit()) else 60.0
@@ -949,6 +1021,10 @@ class UpstreamDispatcher:
                 break
             latency_ms = (time.perf_counter() - t0) * 1000.0
             data = resp.json()
+            if cfg.protocol == "anthropic":
+                from src.gateway.anthropic_adapter import anthropic_to_openai_response
+
+                data = anthropic_to_openai_response(data, model=cfg.default_model)
             repaired_payload, was_repaired = repair_chat_completion_payload(
                 data, response_format=response_format
             )
@@ -990,8 +1066,10 @@ class UpstreamDispatcher:
         provider: str,
         model: str,
         on_chunk_transform: Callable[[str], str] | None = None,
+        *,
+        _allow_fallback: bool = True,
     ) -> tuple[StreamDispatchMeta, AsyncIterator[str]]:
-        """Return stream metadata and an async SSE line iterator (`data: ...\\n\\n`)."""
+        """Return stream metadata and an async SSE line iterator with 429 key rotation & fallback chain."""
         t0 = time.perf_counter()
         cfg = self.resolve_provider(provider, model)
 
@@ -1028,40 +1106,95 @@ class UpstreamDispatcher:
                 on_chunk_transform=on_chunk_transform,
             )
 
-        body = self._prepare_openai_body(request_payload, cfg.default_model, stream=True)
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-            **cfg.extra_headers,
-        }
-        if cfg.api_key:
-            headers["Authorization"] = f"Bearer {cfg.api_key}"
+        key_ns, raw_pool_str = self._key_namespace_and_pool(cfg)
+        max_attempts = max(1, min(4, len(self._key_pool.split_keys(raw_pool_str))))
+        active_key = cfg.api_key
+        last_exc: Exception | None = None
 
-        async def _upstream_sse() -> AsyncIterator[str]:
-            async with self._client.stream(
-                "POST",
-                f"{cfg.base_url}/chat/completions",
-                json=body,
-                headers=headers,
-            ) as resp:
-                resp.raise_for_status()
-                saw_done = False
-                async for line in resp.aiter_lines():
-                    if not line:
-                        continue
-                    if line.startswith("data:"):
-                        if line.strip() == "data: [DONE]":
-                            saw_done = True
-                        yield f"{line}\n\n"
-                if not saw_done:
-                    yield "data: [DONE]\n\n"
+        for attempt in range(max_attempts):
+            endpoint, body, headers = self._build_upstream_request(
+                cfg, request_payload, stream=True, api_key=active_key
+            )
+            req = self._client.build_request("POST", endpoint, json=body, headers=headers)
+            try:
+                resp = await self._client.send(req, stream=True)
+            except Exception as exc:
+                last_exc = exc
+                break
 
-        meta = StreamDispatchMeta(
-            provider=cfg.name,
-            model=cfg.default_model,
-            used_mock=False,
-        )
-        return meta, self._wrap_stream(_upstream_sse(), on_chunk_transform=on_chunk_transform)
+            if resp.status_code == 429 and active_key and attempt + 1 < max_attempts:
+                retry_hdr = resp.headers.get("Retry-After")
+                retry_sec = float(retry_hdr) if (retry_hdr and retry_hdr.isdigit()) else 60.0
+                await resp.aclose()
+                self._key_pool.mark_rate_limited(key_ns, active_key, retry_after_sec=retry_sec)
+                active_key = self._key_pool.acquire(key_ns, raw_pool_str)
+                continue
+
+            if resp.status_code >= 400:
+                try:
+                    resp.raise_for_status()
+                except Exception as exc:
+                    last_exc = exc
+                    if resp.status_code == 429 and active_key:
+                        self._key_pool.mark_rate_limited(key_ns, active_key)
+                finally:
+                    await resp.aclose()
+                break
+
+            async def _upstream_sse(
+                _resp: httpx.Response = resp,
+                _protocol: str = cfg.protocol,
+                _model: str = cfg.default_model,
+            ) -> AsyncIterator[str]:
+                try:
+                    if _protocol == "anthropic":
+                        from src.gateway.anthropic_adapter import anthropic_sse_to_openai_sse
+
+                        async for chunk in anthropic_sse_to_openai_sse(_resp.aiter_lines(), model=_model):
+                            yield chunk
+                    else:
+                        saw_done = False
+                        async for line in _resp.aiter_lines():
+                            if not line:
+                                continue
+                            if line.startswith("data:"):
+                                if line.strip() == "data: [DONE]":
+                                    saw_done = True
+                                yield f"{line}\n\n"
+                        if not saw_done:
+                            yield "data: [DONE]\n\n"
+                finally:
+                    await _resp.aclose()
+
+            meta = StreamDispatchMeta(
+                provider=cfg.name,
+                model=cfg.default_model,
+                used_mock=False,
+                ttft_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+            return meta, self._wrap_stream(_upstream_sse(), on_chunk_transform=on_chunk_transform)
+
+        if _allow_fallback:
+            fb_chain = list(self._get_attr("fallback_chain", []) or [])
+            for fb_provider in fb_chain:
+                if not fb_provider or fb_provider == cfg.name:
+                    continue
+                fb_cfg = self.resolve_provider(fb_provider, "")
+                if fb_cfg.is_mock:
+                    continue
+                try:
+                    return await self.chat_completion_stream(
+                        request_payload=request_payload,
+                        provider=fb_cfg.name,
+                        model=fb_cfg.default_model,
+                        on_chunk_transform=on_chunk_transform,
+                        _allow_fallback=False,
+                    )
+                except Exception:
+                    continue
+
+        assert last_exc is not None
+        raise last_exc
 
     async def _wrap_stream(
         self,

@@ -37,6 +37,7 @@ class StateStore(Protocol):
     """Pluggable storage interface (SQLite default; swap for Postgres/ClickHouse at scale)."""
 
     def append_audit(self, record: AuditRecord) -> None: ...
+    def update_shadow_drift(self, request_id: str, drift_score: float, *, regression_detected: bool = False) -> None: ...
     def load_recent_audits(self, limit: int = 500) -> list[AuditRecord]: ...
     def load_cumulative_totals(self) -> dict[str, Any]: ...
     def get_today_spend_usd(self, day_key: str | None = None) -> float: ...
@@ -258,6 +259,37 @@ class SQLiteStateStore:
             if self._writes_since_prune >= self._PRUNE_INTERVAL:
                 self._writes_since_prune = 0
                 self.prune_old_audits()
+
+    def update_shadow_drift(
+        self,
+        request_id: str,
+        drift_score: float,
+        *,
+        regression_detected: bool = False,
+    ) -> None:
+        """Persist async shadow evaluation drift back into SQLite audit_records & daily rollup."""
+        rounded = round(float(drift_score), 4)
+        with self._lock:
+            cur = self._conn.cursor()
+            row = cur.execute(
+                "SELECT day_key, shadow_drift FROM audit_records WHERE request_id = ?",
+                (request_id,),
+            ).fetchone()
+            if row is None:
+                return
+            prev_drift = row["shadow_drift"]
+            was_flagged = prev_drift is not None and float(prev_drift) > 0.35
+            now_flagged = bool(regression_detected or rounded > 0.35)
+            cur.execute(
+                "UPDATE audit_records SET shadow_drift = ? WHERE request_id = ?",
+                (rounded, request_id),
+            )
+            if now_flagged and not was_flagged:
+                cur.execute(
+                    "UPDATE daily_usage_summary SET shadow_drift_events = shadow_drift_events + 1 WHERE day_key = ?",
+                    (row["day_key"],),
+                )
+            self._conn.commit()
 
     def load_recent_audits(self, limit: int = 500) -> list[AuditRecord]:
         """Return up to ``limit`` most recent audit records in chronological order (oldest first)."""

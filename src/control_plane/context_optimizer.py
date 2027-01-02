@@ -1365,6 +1365,7 @@ class ContextOptimizer:
             "missing_protected_tokens": missing,
             "mode": mode,
             "smart_crusher": crush_stats,
+            "cli_log_crusher": cli_stats,
             "ml_compressor": ml_stats,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 4),
         }

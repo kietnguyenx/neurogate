@@ -204,7 +204,7 @@ def _verify_gateway_key(expected: str, provided: str) -> bool:
 async def gateway_security_middleware(request: Request, call_next: Any) -> Any:
     """Enforce optional Master Bearer Key and Public Demo Read-Only guard."""
     path = request.url.path
-    if not (path.startswith("/v1/") or path.startswith("/api/")):
+    if not (path.startswith("/v1/") or path.startswith("/api/") or path == "/metrics"):
         return await call_next(request)
 
     rt = get_runtime()
@@ -260,31 +260,72 @@ async def gateway_security_middleware(request: Request, call_next: Any) -> Any:
 
 
 class _StreamPIIRehydrator:
-    """Zero-overhead streaming rehydrator handling placeholders split across SSE chunks."""
+    """Zero-overhead streaming post-processor handling split PII placeholders & split leaked secrets."""
 
-    def __init__(self, pipeline: ControlPlanePipeline, pii_map: dict[str, str]) -> None:
+    _SECRET_PREFIXES = ("sk-", "AIza", "AKIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "-----BEGIN")
+
+    def __init__(
+        self,
+        pipeline: ControlPlanePipeline,
+        pii_map: dict[str, str],
+        output_guardrail: OutputGuardrail | None = None,
+    ) -> None:
         self._pipeline = pipeline
         self._pii_map = pii_map
+        self._output_guardrail = output_guardrail
+        self._allowed = list(pii_map.values()) if pii_map else None
         self._buf = ""
 
-    def feed(self, chunk: str) -> str:
-        if not self._pii_map or not chunk:
-            return chunk
-        text = self._buf + chunk
-        self._buf = ""
-        # Hold back a trailing partial "[PII..." bracket if not yet closed
+    def _holdback_index(self, text: str) -> int:
+        # 1. Hold back trailing partial "[PII..." bracket if not yet closed
         last_open = text.rfind("[")
         if last_open != -1 and "]" not in text[last_open:]:
             tail = text[last_open:]
             if len(tail) <= 24 and ("[PII".startswith(tail) or tail.startswith("[PII")):
-                self._buf = tail
-                text = text[:last_open]
-        return self._pipeline.rehydrate_text(text, self._pii_map)
+                return last_open
+
+        # 2. Hold back trailing partial secret token until whitespace/delimiter arrives (max 96 chars)
+        if self._output_guardrail is not None and text and not text[-1].isspace():
+            if "-----BEGIN " in text and "-----END " not in text[text.rfind("-----BEGIN ") :]:
+                begin_idx = text.rfind("-----BEGIN ")
+                if len(text) - begin_idx <= 4096:
+                    return begin_idx
+            last_ws = max(text.rfind(" "), text.rfind("\n"), text.rfind("\t"), text.rfind('"'), text.rfind("'"))
+            token_start = last_ws + 1
+            tail_tok = text[token_start:]
+            if 0 < len(tail_tok) <= 96:
+                for pfx in self._SECRET_PREFIXES:
+                    if tail_tok.startswith(pfx) or (len(tail_tok) < len(pfx) and pfx.startswith(tail_tok)):
+                        return token_start
+        return len(text)
+
+    def _transform(self, text: str) -> str:
+        if not text:
+            return ""
+        out = self._pipeline.rehydrate_text(text, self._pii_map) if self._pii_map else text
+        if self._output_guardrail is not None:
+            out, _ = self._output_guardrail.scan_and_sanitize(
+                out, allowed_user_secrets=self._allowed
+            )
+        return out
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        if not self._pii_map and self._output_guardrail is None:
+            return chunk
+        text = self._buf + chunk
+        self._buf = ""
+        cut = self._holdback_index(text)
+        if cut < len(text):
+            self._buf = text[cut:]
+            text = text[:cut]
+        return self._transform(text)
 
     def flush(self) -> str:
         if not self._buf:
             return ""
-        rem = self._pipeline.rehydrate_text(self._buf, self._pii_map)
+        rem = self._transform(self._buf)
         self._buf = ""
         return rem
 
@@ -404,14 +445,18 @@ def _extract_usage_tokens(
     return in_tok, max(0, out_tok)
 
 
-def _build_neurogate_headers(result: PipelineResult, provider_override: str | None = None) -> dict[str, str]:
+def _build_neurogate_headers(
+    result: PipelineResult,
+    provider_override: str | None = None,
+    model_override: str | None = None,
+) -> dict[str, str]:
     route = result.route
     opt = result.optimization
     return {
         "X-NeuroGate-Request-Id": result.request_id,
         "X-NeuroGate-Route": route.tier if route else "blocked",
         "X-NeuroGate-Provider": provider_override or (route.selected_provider if route else "guardrail"),
-        "X-NeuroGate-Model": route.selected_model if route else "blocked",
+        "X-NeuroGate-Model": model_override or (route.selected_model if route else "blocked"),
         "X-NeuroGate-Tokens-Saved": str(opt.tokens_saved if opt else 0),
         "X-NeuroGate-Control-Ms": f"{result.total_control_ms:.3f}",
         "X-NeuroGate-Cache-Hit": "true" if result.cache_hit else "false",
@@ -632,6 +677,8 @@ def list_models() -> dict[str, Any]:
     ]
     for cm in rt.dispatcher.list_custom_providers():
         model_specs.append((cm["model_name"], cm["provider_id"], cm["tier"]))
+    for alias_name, alias_target in (rt.settings.model_aliases or {}).items():
+        model_specs.append((alias_name, f"alias:{alias_target}", "alias"))
     seen: set[str] = set()
     data: list[dict[str, Any]] = []
     for mid, owner, tier in model_specs:
@@ -751,16 +798,21 @@ async def chat_completions(
             )
 
         stream_headers = {
-            **_build_neurogate_headers(pipeline_res, provider_override=meta.provider),
+            **_build_neurogate_headers(
+                pipeline_res,
+                provider_override=meta.provider,
+                model_override=meta.model,
+            ),
             **rl_headers,
         }
         stream_headers["Cache-Control"] = "no-cache"
         stream_headers["X-Accel-Buffering"] = "no"
 
         async def _stream_with_telemetry() -> AsyncIterator[str]:
-            rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map)
-            allowed_secrets = list(pii_map.values()) if pii_map else None
+            rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map, rt.output_guardrail)
+            collected_raw_text: list[str] = []
             collected_text: list[str] = []
+            saw_tool_calls = False
             stream_usage: dict[str, Any] = {}
             first_token_ms: float | None = None
             success = True
@@ -770,9 +822,6 @@ async def chat_completions(
                     if sse_line.strip() == "data: [DONE]":
                         flushed = rehydrator.flush()
                         if flushed:
-                            flushed, _ = rt.output_guardrail.scan_and_sanitize(
-                                flushed, allowed_user_secrets=allowed_secrets
-                            )
                             collected_text.append(flushed)
                             flush_chunk = {
                                 "id": f"chatcmpl-{pipeline_res.request_id}",
@@ -798,15 +847,18 @@ async def chat_completions(
                                 if isinstance(content_delta, str) and content_delta:
                                     if first_token_ms is None:
                                         first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
-                                    rehydrated_delta = rehydrator.feed(content_delta)
-                                    sanitized_delta, _ = rt.output_guardrail.scan_and_sanitize(
-                                        rehydrated_delta, allowed_user_secrets=allowed_secrets
-                                    )
-                                    delta["content"] = sanitized_delta
-                                    collected_text.append(sanitized_delta)
-                                    sse_line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
-                                elif delta.get("tool_calls") and first_token_ms is None:
-                                    first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
+                                    collected_raw_text.append(content_delta)
+                                    processed_delta = rehydrator.feed(content_delta)
+                                    if processed_delta:
+                                        delta["content"] = processed_delta
+                                        collected_text.append(processed_delta)
+                                        sse_line = f"data: {json.dumps(chunk_obj, ensure_ascii=False)}\n\n"
+                                    else:
+                                        continue
+                                elif delta.get("tool_calls"):
+                                    saw_tool_calls = True
+                                    if first_token_ms is None:
+                                        first_token_ms = max(0.001, (time.perf_counter() - t_up) * 1000.0)
                         except json.JSONDecodeError:
                             pass
                     yield sse_line
@@ -817,14 +869,48 @@ async def chat_completions(
             finally:
                 up_ms = (time.perf_counter() - t_up) * 1000.0
                 full_text = "".join(collected_text)
+                raw_text_for_cache = "".join(collected_raw_text)
                 in_actual, out_tok = _extract_usage_tokens(
                     {"usage": stream_usage} if stream_usage else None,
                     rt.pipeline,
                     fallback_text=full_text,
                 )
                 rt.rate_limiter.record_additional_tokens(client_name, out_tok)
+                if success and raw_text_for_cache and not saw_tool_calls:
+                    sanitized_cache_text, _ = rt.output_guardrail.scan_and_sanitize(
+                        raw_text_for_cache, allowed_user_secrets=list(pii_map.values()) if pii_map else None
+                    )
+                    cache_payload = {
+                        "id": f"chatcmpl-{pipeline_res.request_id}",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": meta.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": sanitized_cache_text},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": in_actual or (pipeline_res.optimization.optimized_tokens if pipeline_res.optimization else 0),
+                            "completion_tokens": out_tok,
+                            "total_tokens": (in_actual or 0) + out_tok,
+                        },
+                    }
+                    cache_messages = _apply_pii_placeholders_for_cache(raw_messages, pii_map)
+                    rt.pipeline.cache_response(
+                        messages=cache_messages,
+                        response=cache_payload,
+                        model=req.model,
+                        tools=req.tools,
+                        response_format=req.response_format,
+                        pii_map=pii_map,
+                        temperature=req.temperature,
+                        headers=headers_dict,
+                    )
                 rt.pipeline.record_upstream_outcome(
-                    selected_provider,
+                    meta.provider,
                     success=success,
                     latency_ms=up_ms,
                     status_code=200 if success else 502,
@@ -835,6 +921,8 @@ async def chat_completions(
                     endpoint="/v1/chat/completions",
                     client_name=client_name,
                     model_requested=req.model,
+                    provider_override=meta.provider,
+                    model_override=meta.model,
                     upstream_ms=up_ms,
                     ttft_ms=first_token_ms if first_token_ms is not None else up_ms,
                     tokens_out=out_tok,
@@ -864,7 +952,7 @@ async def chat_completions(
             model=selected_model,
         )
         rt.pipeline.record_upstream_outcome(
-            selected_provider,
+            dispatch_res.provider,
             success=True,
             latency_ms=dispatch_res.latency_ms,
             status_code=dispatch_res.status_code,
@@ -913,6 +1001,8 @@ async def chat_completions(
         endpoint="/v1/chat/completions",
         client_name=client_name,
         model_requested=req.model,
+        provider_override=dispatch_res.provider,
+        model_override=dispatch_res.model,
         upstream_ms=dispatch_res.latency_ms,
         ttft_ms=max(0.001, dispatch_res.latency_ms),
         tokens_out=out_tok,
@@ -928,7 +1018,11 @@ async def chat_completions(
     )
 
     final_headers = {
-        **_build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider),
+        **_build_neurogate_headers(
+            pipeline_res,
+            provider_override=dispatch_res.provider,
+            model_override=dispatch_res.model,
+        ),
         **rl_headers,
         "X-NeuroGate-Output-Guardrail": out_guard["status"],
     }
@@ -1052,24 +1146,15 @@ async def anthropic_messages(raw_request: Request) -> Any:
                 model="mock/neurogate-local",
             )
 
-        anth_rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map) if pii_map else None
-        allowed_secrets = list(pii_map.values()) if pii_map else None
+        anth_rehydrator = _StreamPIIRehydrator(rt.pipeline, pii_map, rt.output_guardrail)
+        anth_raw_text: list[str] = []
 
         def _anth_post_chunk(chunk: str) -> str:
-            text = anth_rehydrator.feed(chunk) if anth_rehydrator else chunk
-            clean, _ = rt.output_guardrail.scan_and_sanitize(
-                text, allowed_user_secrets=allowed_secrets
-            )
-            return clean
+            anth_raw_text.append(chunk)
+            return anth_rehydrator.feed(chunk)
 
         def _anth_post_flush() -> str:
-            text = anth_rehydrator.flush() if anth_rehydrator else ""
-            if not text:
-                return ""
-            clean, _ = rt.output_guardrail.scan_and_sanitize(
-                text, allowed_user_secrets=allowed_secrets
-            )
-            return clean
+            return anth_rehydrator.flush()
 
         anth_stream = openai_sse_to_anthropic_sse(
             openai_sse,
@@ -1081,6 +1166,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
 
         async def _anth_stream_with_telemetry() -> AsyncIterator[str]:
             collected: list[str] = []
+            saw_tool_delta = False
             first_token_ms: float | None = None
             success = True
             err_msg: str | None = None
@@ -1097,6 +1183,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
                                     if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
                                         collected.append(delta["text"])
                                     elif delta.get("type") == "input_json_delta" and isinstance(delta.get("partial_json"), str):
+                                        saw_tool_delta = True
                                         collected.append(delta["partial_json"])
                             except json.JSONDecodeError:
                                 pass
@@ -1108,10 +1195,43 @@ async def anthropic_messages(raw_request: Request) -> Any:
             finally:
                 up_ms = (time.perf_counter() - t_up) * 1000.0
                 full_text = "".join(collected)
+                raw_cache_text = "".join(anth_raw_text)
                 out_tok = rt.pipeline.auditor.count_tokens(full_text)
                 rt.rate_limiter.record_additional_tokens(client_name, out_tok)
+                if success and raw_cache_text and not saw_tool_delta:
+                    sanitized_cache_text, _ = rt.output_guardrail.scan_and_sanitize(
+                        raw_cache_text, allowed_user_secrets=list(pii_map.values()) if pii_map else None
+                    )
+                    cache_payload = {
+                        "id": f"chatcmpl-{pipeline_res.request_id}",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": meta.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": sanitized_cache_text},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": input_tokens,
+                            "completion_tokens": out_tok,
+                            "total_tokens": input_tokens + out_tok,
+                        },
+                    }
+                    cache_messages = _apply_pii_placeholders_for_cache(raw_messages, pii_map)
+                    rt.pipeline.cache_response(
+                        messages=cache_messages,
+                        response=cache_payload,
+                        model=requested_model,
+                        tools=openai_req.get("tools"),
+                        pii_map=pii_map,
+                        temperature=openai_req.get("temperature"),
+                        headers=headers_dict,
+                    )
                 rt.pipeline.record_upstream_outcome(
-                    selected_provider,
+                    meta.provider,
                     success=success,
                     latency_ms=up_ms,
                     status_code=200 if success else 502,
@@ -1122,6 +1242,8 @@ async def anthropic_messages(raw_request: Request) -> Any:
                     endpoint="/v1/messages",
                     client_name=client_name,
                     model_requested=requested_model,
+                    provider_override=meta.provider,
+                    model_override=meta.model,
                     upstream_ms=up_ms,
                     ttft_ms=first_token_ms if first_token_ms is not None else up_ms,
                     tokens_out=out_tok,
@@ -1136,7 +1258,11 @@ async def anthropic_messages(raw_request: Request) -> Any:
                     )
 
         stream_headers = {
-            **_build_neurogate_headers(pipeline_res, provider_override=meta.provider),
+            **_build_neurogate_headers(
+                pipeline_res,
+                provider_override=meta.provider,
+                model_override=meta.model,
+            ),
             **rl_headers,
         }
         stream_headers["Cache-Control"] = "no-cache"
@@ -1155,7 +1281,7 @@ async def anthropic_messages(raw_request: Request) -> Any:
             model=selected_model,
         )
         rt.pipeline.record_upstream_outcome(
-            selected_provider,
+            dispatch_res.provider,
             success=True,
             latency_ms=dispatch_res.latency_ms,
             status_code=dispatch_res.status_code,
@@ -1195,6 +1321,8 @@ async def anthropic_messages(raw_request: Request) -> Any:
         endpoint="/v1/messages",
         client_name=client_name,
         model_requested=requested_model,
+        provider_override=dispatch_res.provider,
+        model_override=dispatch_res.model,
         upstream_ms=dispatch_res.latency_ms,
         ttft_ms=max(0.001, dispatch_res.latency_ms),
         tokens_out=out_tok,
@@ -1209,7 +1337,11 @@ async def anthropic_messages(raw_request: Request) -> Any:
     )
 
     final_headers = {
-        **_build_neurogate_headers(pipeline_res, provider_override=dispatch_res.provider),
+        **_build_neurogate_headers(
+            pipeline_res,
+            provider_override=dispatch_res.provider,
+            model_override=dispatch_res.model,
+        ),
         **rl_headers,
         "X-NeuroGate-Output-Guardrail": out_guard["status"],
     }

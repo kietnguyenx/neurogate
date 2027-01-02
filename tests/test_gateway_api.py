@@ -876,6 +876,103 @@ def test_v2_sse_ttft_sqlite_migration_and_prometheus_metrics(tmp_path: Any) -> N
         assert "neurogate_provider_circuit_open{" in body
 
 
+def test_stream_split_chunk_secret_redaction_and_stream_semantic_cache() -> None:
+    from src.control_plane.guardrail import OutputGuardrail
+    from src.gateway.main import _StreamPIIRehydrator
+
+    cfg = Settings(db_path=":memory:", specserve_enabled=False, shadow_sample_rate=0.0)
+    rt = _build_runtime(settings=cfg)
+
+    # 1. Split-chunk secret redaction across SSE boundaries must catch 100% of leaked tokens
+    proc = _StreamPIIRehydrator(rt.pipeline, {}, OutputGuardrail())
+    out1 = proc.feed("Leaked token: sk-proj-ABCDEF123456")
+    out2 = proc.feed("7890abcdef1234567890 ")
+    out3 = proc.flush()
+    combined = out1 + out2 + out3
+    assert "sk-proj-" not in combined
+    assert "[REDACTED_SECRET:OPENAI_KEY]" in combined
+
+    # 2. Streaming completions populate SemanticCache so repeated stream gets instant cache hit
+    app.state.runtime = rt
+    with TestClient(app) as tc:
+        payload = {
+            "model": "neurogate-auto",
+            "stream": True,
+            "messages": [{"role": "user", "content": "Explain split conformal prediction briefly for stream cache test"}],
+        }
+        with tc.stream("POST", "/v1/chat/completions", json=payload) as r1:
+            assert r1.status_code == 200
+            assert r1.headers["X-NeuroGate-Cache-Hit"] == "false"
+            _ = "".join(r1.iter_text())
+
+        with tc.stream("POST", "/v1/chat/completions", json=payload) as r2:
+            assert r2.status_code == 200
+            assert r2.headers["X-NeuroGate-Cache-Hit"] == "true"
+            body2 = "".join(r2.iter_text())
+            assert "data: [DONE]" in body2
+
+
+def test_playground_null_context_aliases_shadow_drift_sqlite_and_metrics_auth(tmp_path: Any) -> None:
+    db_file = tmp_path / "drift_persist.db"
+    secret = "ng-metrics-auth-secret"
+    cfg = Settings(
+        db_path=str(db_file),
+        gateway_api_key=secret,
+        model_aliases={"fast": "gemini-2.5-flash-lite"},
+        specserve_enabled=False,
+        shadow_sample_rate=0.0,
+    )
+    rt = _build_runtime(settings=cfg)
+    app.state.runtime = rt
+
+    with TestClient(app) as tc:
+        # 1. Prometheus /metrics enforces Bearer key when NEUROGATE_API_KEY is set
+        assert tc.get("/metrics").status_code == 401
+        r_prom = tc.get("/metrics", headers={"Authorization": f"Bearer {secret}"})
+        assert r_prom.status_code == 200
+        assert "neurogate_requests_total" in r_prom.text
+
+        # 2. GET /v1/models exposes configured model_aliases
+        models = tc.get("/v1/models", headers={"Authorization": f"Bearer {secret}"}).json()["data"]
+        assert any(m["id"] == "fast" and m["tier"] == "alias" for m in models)
+
+        # 3. Playground accepts context=null cleanly and flags Ponytail 7-Rung on coding prompts
+        pg = tc.post(
+            "/api/playground/analyze",
+            headers={"Authorization": f"Bearer {secret}"},
+            json={
+                "model": "neurogate-auto",
+                "user_prompt": "Refactor def compute_tax(amount): in src/tax.py to fix a TypeError bug.",
+                "context": None,
+            },
+        )
+        assert pg.status_code == 200
+        pg_data = pg.json()
+        assert pg_data["optimization"]["details"]["ponytail_coding_ladder"] is True
+
+        # 4. Shadow drift persists into SQLite audit_records across restarts
+        r_chat = tc.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {secret}"},
+            json={"model": "neurogate-auto", "messages": [{"role": "user", "content": "Hello shadow drift test"}]},
+        )
+        assert r_chat.status_code == 200
+        req_id = r_chat.headers["X-NeuroGate-Request-Id"]
+        rt.pipeline.telemetry.record_shadow_drift(req_id, 0.62, regression_detected=True)
+
+    # Re-open SQLite DB cleanly and verify shadow_drift survived restart
+    rt2 = _build_runtime(settings=cfg)
+    try:
+        recent = rt2.pipeline.telemetry.get_recent_audit(limit=5)
+        match = [r for r in recent if r["request_id"] == req_id]
+        assert len(match) == 1
+        assert match[0]["shadow_drift"] == pytest.approx(0.62, abs=1e-4)
+        assert rt2.pipeline.telemetry.get_kpis()["shadow_drift_events"] >= 1
+    finally:
+        rt2.state_store.close()
+
+
+
 
 
 

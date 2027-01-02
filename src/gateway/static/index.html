@@ -17,9 +17,9 @@
     })();
   </script>
   <title>NeuroGate — AI Gateway Control Plane</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=17" />
-  <link rel="stylesheet" href="/static/styles.css?v=17" />
-  <script src="/static/app.js?v=17" defer></script>
+  <link rel="icon" type="image/svg+xml" href="/static/logo-neurogate.svg?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <script src="/static/app.js?v=18" defer></script>
 </head>
 <body>
   <a href="#main-content" class="visually-hidden">Skip to content</a>
@@ -592,6 +592,7 @@
                 <option value="cheap_cloud">cheap_cloud</option>
                 <option value="frontier_cloud">frontier_cloud</option>
                 <option value="cache">cache</option>
+                <option value="blocked">blocked</option>
               </select>
               <select id="auditGuardrailFilter" class="select-input mono" aria-label="Filter by guardrail decision">
                 <option value="all">All Guardrails</option>
@@ -644,7 +645,7 @@
         </svg>
       </button>
     </div>
-    <p id="authDialogNote" class="ng-dialog-note">Enter the gateway Bearer key (`NEUROGATE_API_KEY`) to unlock live telemetry and Control Plane APIs. Stored in session memory only.</p>
+    <p id="authDialogNote" class="ng-dialog-note">Enter the gateway Bearer key (<code class="mono">NEUROGATE_API_KEY</code>) to unlock live telemetry and Control Plane APIs. Stored in session memory only.</p>
     <form id="authDialogForm" class="ng-dialog-form" autocomplete="off">
       <label for="authKeyInput" class="visually-hidden">Gateway API Key</label>
       <input type="password" id="authKeyInput" class="text-input mono ng-dialog-input" placeholder="ng-live-..." autofocus required />

@@ -236,6 +236,12 @@ class TelemetryStore:
                 if rec.request_id == request_id:
                     rec.shadow_drift = round(float(drift_score), 4)
                     break
+            if self._store is not None:
+                self._store.update_shadow_drift(
+                    request_id,
+                    float(drift_score),
+                    regression_detected=regression_detected,
+                )
 
     def get_kpis(self) -> dict[str, Any]:
         """Return aggregated KPI dictionary aligned with Dashboard `/api/metrics`."""
@@ -598,6 +604,9 @@ class ControlPlanePipeline:
                     "compression_pct": round(opt_res.compression_ratio * 100.0, 2),
                     "protected_preserved": opt_res.protected_preserved,
                     "output_policy": opt_res.output_policy,
+                    "ponytail_coding_ladder": bool(opt_res.details.get("ponytail_coding_ladder")),
+                    "cli_log_crushed": bool((opt_res.details.get("cli_log_crusher") or {}).get("activated")),
+                    "cli_lines_collapsed": int((opt_res.details.get("cli_log_crusher") or {}).get("lines_collapsed", 0)),
                     "tools_kept": len(opt_res.tools) if opt_res.tools is not None else 0,
                 },
             )
@@ -730,6 +739,8 @@ class ControlPlanePipeline:
         endpoint: str = "/v1/chat/completions",
         client_name: str = "",
         model_requested: str = "neurogate-auto",
+        provider_override: str | None = None,
+        model_override: str | None = None,
         upstream_ms: float = 0.0,
         ttft_ms: float = 0.0,
         tokens_out: int = 0,
@@ -740,6 +751,9 @@ class ControlPlanePipeline:
         """Build an ``AuditRecord`` from ``PipelineResult`` and push to ``TelemetryStore``."""
         opt = result.optimization
         route = result.route
+
+        effective_provider = provider_override or (route.selected_provider if route else "guardrail")
+        effective_model = model_override or (route.selected_model if route else "blocked")
 
         tokens_raw = opt.original_tokens if opt else 0
         tokens_opt = opt.optimized_tokens if opt else 0
@@ -755,7 +769,7 @@ class ControlPlanePipeline:
         if actual_cost_usd is not None:
             cost_usd = float(actual_cost_usd)
         elif route is not None and out_tok > 0 and not result.cache_hit:
-            pricing_key = route.selected_model
+            pricing_key = effective_model
             if pricing_key.startswith("mock/"):
                 pricing_key = "local_specserve" if route.tier == "local" else route.tier
             cached_ratio = 0.45 if prefix_aligned else 0.0
@@ -782,8 +796,8 @@ class ControlPlanePipeline:
             endpoint=endpoint,
             client_name=client_name,
             model_requested=model_requested,
-            model_routed=(route.selected_model if route else "blocked"),
-            provider=(route.selected_provider if route else "guardrail"),
+            model_routed=effective_model,
+            provider=effective_provider,
             tier=(route.tier if route else "blocked"),
             guardrail_action=result.guardrail.action,
             tokens_in_raw=tokens_raw,

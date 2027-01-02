@@ -843,3 +843,94 @@ def test_key_pool_429_rotation_and_fallback_chain_without_recursion() -> None:
             await client.aclose()
 
     asyncio.run(_run())
+
+
+def test_native_anthropic_upstream_sync_stream_429_rotation_and_stream_fallback() -> None:
+    seen_xkeys: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.anthropic.com" in url:
+            xkey = request.headers.get("x-api-key", "")
+            seen_xkeys.append(xkey)
+            assert request.headers.get("anthropic-version") == "2023-06-01"
+            body = json.loads(request.content.decode("utf-8"))
+            if body.get("stream"):
+                if xkey == "sk-ant-key-1":
+                    return httpx.Response(429, headers={"Retry-After": "20"}, json={"error": {"type": "rate_limit_error"}})
+                sse_payload = (
+                    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\n\n'
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude stream ok"}}\n\n'
+                    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}\n\n'
+                    'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+                )
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_payload.encode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "id": "msg_native_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": body["model"],
+                    "content": [{"type": "text", "text": "Claude native sync ok"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 10, "output_tokens": 4},
+                },
+            )
+        if "api.openai.com" in url:
+            return httpx.Response(503, json={"error": "openai_down"})
+        # Gemini stream fallback
+        sse = (
+            'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Gemini stream fallback"},"finish_reason":null}]}\n\n'
+            'data: {"id":"c1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode("utf-8"))
+
+    async def _run() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            # 1. Native Anthropic sync
+            cfg_anth = Settings(anthropic_api_key="sk-ant-key-1,sk-ant-key-2")
+            disp = UpstreamDispatcher(settings=cfg_anth, http_client=client)
+            res = await disp.chat_completion(
+                {"messages": [{"role": "user", "content": "Hello Claude"}]},
+                provider="anthropic_frontier",
+                model="claude-sonnet-4-5",
+            )
+            assert res.provider == "anthropic_frontier"
+            assert res.payload["choices"][0]["message"]["content"] == "Claude native sync ok"
+
+            # 2. Native Anthropic SSE stream with 429 key rotation (sk-ant-key-1 -> sk-ant-key-2)
+            disp_stream = UpstreamDispatcher(settings=cfg_anth, http_client=client)
+            meta, stream_it = await disp_stream.chat_completion_stream(
+                {"messages": [{"role": "user", "content": "Stream Claude"}]},
+                provider="anthropic_frontier",
+                model="claude-sonnet-4-5",
+            )
+            chunks = [c async for c in stream_it]
+            joined = "".join(chunks)
+            assert meta.provider == "anthropic_frontier"
+            assert "Claude stream ok" in joined
+            assert "data: [DONE]" in joined
+            assert "sk-ant-key-1" in seen_xkeys and "sk-ant-key-2" in seen_xkeys
+
+            # 3. Streaming fallback_chain: openai 503 -> gemini_flash_lite SSE succeeds
+            cfg_fb = Settings(
+                openai_api_key="sk-dead",
+                gemini_api_key="AIza-live",
+                fallback_chain=["openai_mini", "gemini_flash_lite"],
+            )
+            disp_fb = UpstreamDispatcher(settings=cfg_fb, http_client=client)
+            meta_fb, fb_it = await disp_fb.chat_completion_stream(
+                {"messages": [{"role": "user", "content": "Fallback stream"}]},
+                provider="openai_mini",
+                model="gpt-4o-mini",
+            )
+            fb_joined = "".join([c async for c in fb_it])
+            assert "gemini" in meta_fb.provider
+            assert "Gemini stream fallback" in fb_joined
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
